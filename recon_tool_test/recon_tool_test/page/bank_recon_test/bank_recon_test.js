@@ -3,7 +3,7 @@ frappe.provide("recon_tool_test");
 frappe.pages["bank-recon-test"].on_page_load = function (wrapper) {
 	const page = frappe.ui.make_app_page({
 		parent: wrapper,
-		title: __("Bank Reconciliation (Test)"),
+		title: __("Banking"),
 		single_column: true,
 	});
 	wrapper.rtt = new recon_tool_test.Workspace(wrapper, page);
@@ -129,12 +129,32 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 		swap: svg(`<path d="M2.5 5.5h10M10 3l2.5 2.5L10 8M13.5 10.5h-10M6 8l-2.5 2.5L6 13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>`),
 		pct: svg(`<circle cx="5" cy="5" r="1.8" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="11" cy="11" r="1.8" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="m12.2 3.8-8.4 8.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>`),
 		clip: svg(`<path d="M10.5 5.2 6 9.7a1.4 1.4 0 0 0 2 2l4.9-4.9a2.8 2.8 0 0 0-4-4L4 7.7a4.2 4.2 0 0 0 6 6l4-4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>`),
+		// v16 Banking: money in points down-right (green), money out up-right (red)
+		din2: svg(`<path d="M4.5 4.5 11.5 11.5M11.5 6v5.5H6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>`),
+		shuffle: svg(`<path d="M2 4.5h2.4c3.6 0 3.6 7 7.2 7H14M12 9.5l2 2-2 2M2 11.5h2.4c1.4 0 2.2-1.1 2.9-2.4M9.1 6.9c.7-1.3 1.5-2.4 2.9-2.4H14M12 2.5l2 2-2 2" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>`),
+		receipt: svg(`<path d="M3.5 1.8h9v12.4l-1.5-1-1.5 1-1.5-1-1.5 1-1.5-1-1.5 1z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M5.8 5.5h4.4M5.8 8h4.4M5.8 10.5h2.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>`),
+		list: svg(`<path d="M5.5 4h8M5.5 8h8M5.5 12h8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="2.6" cy="4" r=".9" fill="currentColor"/><circle cx="2.6" cy="8" r=".9" fill="currentColor"/><circle cx="2.6" cy="12" r=".9" fill="currentColor"/>`),
+		checko: svg(`<circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="m5.4 8.2 1.8 1.8 3.5-3.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>`),
+		warn: svg(`<path d="M8 2 14.5 13.5h-13z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M8 6.3v3.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="11.6" r=".85" fill="currentColor"/>`),
+		inout: svg(`<path d="M5 13V3M2.5 5.5 5 3l2.5 2.5M11 3v10M8.5 10.5 11 13l2.5-2.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>`),
+		info: svg(`<circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M8 7.3v3.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8" cy="5.1" r=".8" fill="currentColor"/>`),
+		edit: svg(`<path d="M11 2.5 13.5 5 6 12.5l-3 .5.5-3zM9.5 4l2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>`),
+	};
+	const currency_symbol = (currency) => {
+		try {
+			return (typeof get_currency_symbol === "function" && get_currency_symbol(currency)) || "";
+		} catch (e) {
+			return "";
+		}
 	};
 	const AVATAR_COLORS = ["#2563eb", "#0f766e", "#7c3aed", "#c2410c", "#be123c", "#0369a1", "#4d7c0f", "#a16207"];
+	// the five tabs of ERPNext v16 Banking
 	const TABS = () => [
-		["match", __("Match & Reconcile")],
-		["statement", __("Reconciliation Statement")],
-		["clearance", __("Clearance Report")],
+		["match", __("Match and Reconcile"), ICON.shuffle],
+		["statement", __("Reconciliation Statement"), ICON.receipt],
+		["transactions", __("Transactions"), ICON.list],
+		["clearance", __("Clearance Summary"), ICON.checko],
+		["incorrect", __("Incorrectly Cleared"), ICON.warn],
 	];
 	const bank_avatar = (a) => {
 		const bank = a.bank || a.account_name || a.name || "";
@@ -321,18 +341,20 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 					</div>
 				</div>
 				<div class="rtt-head">
-					<div class="rtt-accounts"></div>
-					<div class="rtt-summary"></div>
-				</div>
-				<div class="rtt-tabs">
-					${TABS()
-						.map(([k, l]) => `<button class="rtt-tab ${k === this.state.tab ? "active" : ""}" data-tab="${k}">${l}</button>`)
-						.join("")}
-					<div class="rtt-grow"></div>
-					<div class="rtt-anchor">
-						<button class="rtt-linkbtn" data-act="keys">${ICON.key} ${__("Shortcuts")}</button>
-						<div class="rtt-pop rtt-keys-pop hidden"></div>
+					<div class="rtt-head-main">
+						<div class="rtt-accounts"></div>
+						<div class="rtt-tabs">
+							${TABS()
+								.map(([k, l, ico]) => `<button class="rtt-tab ${k === this.state.tab ? "active" : ""}" data-tab="${k}">${ico}<span>${l}</span></button>`)
+								.join("")}
+							<div class="rtt-grow"></div>
+							<div class="rtt-anchor">
+								<button class="rtt-linkbtn" data-act="keys">${ICON.key} ${__("Shortcuts")}</button>
+								<div class="rtt-pop rtt-keys-pop hidden"></div>
+							</div>
+						</div>
 					</div>
+					<aside class="rtt-summary"></aside>
 				</div>
 				<div class="rtt-body"></div>
 				<div class="rtt-toasts"></div>
@@ -769,18 +791,19 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 							: `<span class="rtt-red">${this.money(diff)}</span>`;
 					const bank_html =
 						s.closing_statement == null
-							? `<a class="rtt-set" data-act="set-statement">${__("Enter balance")}</a>`
+							? `<a class="rtt-set" data-act="set-statement">${__("Set")}</a>`
 							: `<a class="rtt-set" data-act="set-statement" title="${__("Change")}">${this.money(s.closing_statement)}</a>${
 									s.statement_source === "derived" ? `<span class="rtt-muted" title="${esc(__("Worked out from the last imported statement balance and the lines imported after it"))}"> *</span>` : ""
 							  }`;
-					// one slim line under the account cards, so the bank lines start high on the screen
+					const a = this.account;
+					// v16 Banking: the balances sit in a column beside the account cards and the tabs
 					this.$root.find(".rtt-summary").html(`
-						<span class="rtt-stat rtt-stat-title">${__("As on {0}", [user_date(this.state.to)])}</span>
-						<span class="rtt-stat"><span>${__("Opening balance")}</span><b>${this.money(s.opening_balance)}</b></span>
-						<span class="rtt-stat"><span title="${esc(__("Balance of {0} in your books", [s.gl_account]))}">${__("Balance as per books")}</span><b>${this.money(s.closing_system)}</b></span>
-						<span class="rtt-stat"><span>${__("Balance as per bank")}</span><b>${bank_html}</b></span>
-						<span class="rtt-stat"><span>${__("Difference")}</span><b>${diff_html}</b></span>
-						<span class="rtt-stat"><span>${__("Reconciled")}</span><b>${__("{0} of {1}", [s.reconciled, s.total])}</b><span class="rtt-progress" title="${pct}%"><span style="width:${pct}%"></span></span></span>`);
+						<div class="rtt-sum-title"><b title="${esc(a.name || "")}">${esc(a.account_name || a.name || "")}</b><span>${__("as on {0}", [user_date(this.state.to)])}</span></div>
+						<div class="rtt-sum-row"><span>${__("Opening Balance")}</span><b>${this.money(s.opening_balance)}</b></div>
+						<div class="rtt-sum-row"><span>${__("Closing (system)")}<i class="rtt-tip" title="${esc(__("Balance of {0} in your books on {1}", [s.gl_account, user_date(this.state.to)]))}">${ICON.info}</i></span><b>${this.money(s.closing_system)}</b></div>
+						<div class="rtt-sum-row"><span>${__("Closing (statement)")}<a class="rtt-tip" data-act="set-statement" title="${esc(__("Enter the closing balance shown in the bank statement"))}">${ICON.edit}</a></span><b>${bank_html}</b></div>
+						<div class="rtt-sum-row rtt-sum-diff"><span>${__("Difference")}</span><b>${diff_html}</b></div>
+						<div class="rtt-sum-row"><span class="rtt-sum-rec">${__("Reconciled")}<span class="rtt-progress" title="${pct}%"><span style="width:${pct}%"></span></span></span><b>${s.reconciled} / ${s.total}</b></div>`);
 				})
 				.catch(noop);
 		}
@@ -818,7 +841,9 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			if (!this.state.account) return;
 			const tab = this.state.tab;
 			if (tab === "statement") return this.render_statement();
+			if (tab === "transactions") return this.render_transactions();
 			if (tab === "clearance") return this.render_clearance();
+			if (tab === "incorrect") return this.render_incorrect();
 			return this.render_match();
 		}
 
@@ -828,44 +853,37 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 
 		// ============================================================ MATCH & RECONCILE
 		render_match() {
-			const subtabs = [
-				["unreconciled", __("To reconcile")],
-				["reconciled", __("Reconciled")],
-				["all", __("All")],
-			];
+			// as in v16 Banking this screen lists only what is still open; every line is on the Transactions tab
+			this.state.status = "unreconciled";
+			const sym = esc(currency_symbol(this.account.currency || frappe.boot.sysdefaults.currency));
 			this.$body.html(`
 				<div class="rtt-match">
 					<div class="rtt-left">
-						<div class="rtt-subtabs">
-							${subtabs
-								.map(
-									([s, l]) => `<button class="rtt-subtab ${this.state.status === s ? "active" : ""}" data-status="${s}">${l} <span class="rtt-count" data-count="${s}">${
-										this.state.counts[s] || 0
-									}</span></button>`
-								)
-								.join("")}
-						</div>
+						<div class="rtt-pane-title">${__("Unreconciled Transactions")}</div>
 						<div class="rtt-filters">
-							<div class="rtt-search-wrap">${ICON.search}<input class="rtt-input rtt-search" placeholder="${__("Search narration, reference or party")}" value="${esc(this.state.search)}"></div>
-							<input class="rtt-input rtt-amount" inputmode="decimal" placeholder="${__("Amount")}" value="${esc(this.state.amount)}">
-							<select class="rtt-input rtt-direction">
-								<option value="all">${__("In & Out")}</option>
+							<div class="rtt-search-wrap">${ICON.search}<input class="rtt-input rtt-search" placeholder="${__("Search")}" title="${esc(__("Search narration, reference or party"))}" value="${esc(this.state.search)}"><span class="rtt-results"><b data-count="unreconciled">${
+								this.state.counts.unreconciled || 0
+							}</b> ${__("results")}</span></div>
+							<input class="rtt-input rtt-amount" inputmode="decimal" placeholder="${sym}0.00" title="${esc(__("Amount"))}" value="${esc(this.state.amount)}">
+							<label class="rtt-sel-wrap" title="${esc(__("Money in or out"))}">${ICON.inout}<select class="rtt-input rtt-direction">
+								<option value="all">${__("All")}</option>
 								<option value="in" ${this.state.direction === "in" ? "selected" : ""}>${__("Money in")}</option>
 								<option value="out" ${this.state.direction === "out" ? "selected" : ""}>${__("Money out")}</option>
-							</select>
+							</select>${ICON.down}</label>
 						</div>
 						<div class="rtt-bulkbar hidden"></div>
 						<div class="rtt-list"></div>
 					</div>
-					<div class="rtt-right"><div class="rtt-panel"></div></div>
+					<div class="rtt-right">
+						<div class="rtt-pane-title">${__("Match or Create")}</div>
+						<div class="rtt-panel"></div>
+					</div>
 				</div>`);
 			const $m = this.$body.find(".rtt-match");
-			$m.find(".rtt-subtab").on("click", (e) => {
-				this.state.status = $(e.currentTarget).data("status");
-				$m.find(".rtt-subtab").removeClass("active");
-				$(e.currentTarget).addClass("active");
-				this.state.selected = null;
-				this.load_txns();
+			// every line of the period is loaded; more come in as the list is scrolled to the end
+			$m.find(".rtt-list").on("scroll", (e) => {
+				const el = e.currentTarget;
+				if (this.state.has_more && !this.loading_more && el.scrollTop + el.clientHeight >= el.scrollHeight - 200) this.load_txns(true);
 			});
 			$m.find(".rtt-search").on(
 				"input",
@@ -904,10 +922,13 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 
 		load_txns(append = false) {
 			const s = this.state;
+			if (append && this.loading_more) return Promise.resolve();
 			if (!append) s.start = 0;
 			const $list = this.$body.find(".rtt-list");
 			if (!append) $list.html(`<div class="rtt-skel"></div>`.repeat(6));
-			const token = (this.list_token = (this.list_token || 0) + 1);
+			// a later full reload makes an older one (and its appends) stale; an append keeps the token
+			const token = append ? this.list_token : (this.list_token = (this.list_token || 0) + 1);
+			this.loading_more = append;
 			return call("get_transactions", {
 				bank_account: s.account,
 				from_date: s.from,
@@ -917,7 +938,8 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 				search: s.search,
 				amount: s.amount,
 				start: s.start,
-				page_length: 50,
+				// all lines of the selected period at once (the server allows up to 500 per call)
+				page_length: 500,
 			})
 				.then((r) => {
 					if (token !== this.list_token) return;
@@ -928,14 +950,28 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 					Object.entries(r.counts).forEach(([k, v]) => this.$body.find(`[data-count=${k}]`).text(v));
 					this.render_list();
 					this.fetch_best(r.transactions.filter((t) => !t.is_reconciled).map((t) => t.name));
+					if (append) return;
+					// a line opened from the Transactions tab
+					const want = this.pending_select;
+					this.pending_select = null;
+					if (want && s.txns.find((t) => t.name === want)) {
+						s.selected = null;
+						this.select_txn(want);
+						return;
+					}
 					const still = s.selected && s.txns.find((t) => t.name === s.selected.name);
-					if (!append && !still) {
+					if (!still) {
 						s.selected = null;
 						if (s.txns.length) this.select_txn(s.txns[0].name, { no_scroll: true });
 						else this.render_panel();
 					}
 				})
-				.catch(() => $list.html(this.empty_html(__("Could not load bank lines"), __("Please try again."))));
+				.catch(() => {
+					if (!append) $list.html(this.empty_html(__("Could not load bank lines"), __("Please try again.")));
+				})
+				.finally(() => {
+					if (token === this.list_token) this.loading_more = false;
+				});
 		}
 
 		fetch_best(names) {
@@ -989,15 +1025,21 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 		txn_html(t) {
 			const is_in = t.direction === "Receive";
 			const partial = !t.is_reconciled && flt(t.unallocated_amount) < flt(t.amount) - 0.005;
+			const ref = t.reference_number || t.transaction_id || "";
+			// v16 Banking card: date, Ref and the in/out arrow on top; narration and amount below
 			return `
 			<div class="rtt-txn ${is_in ? "is-in" : "is-out"} ${t.is_reconciled ? "is-done" : ""}" data-name="${esc(t.name)}">
 				<div class="rtt-txn-row">
 					<span class="rtt-date">${user_date(t.date)}</span>
+					${ref ? `<span class="rtt-ref" title="${esc(ref)}">${__("Ref")}: ${esc(ref)}</span>` : ""}
 					${t.party ? `<span class="rtt-chip">${esc(t.party)}</span>` : ""}
 					<span class="rtt-grow"></span>
-					<span class="rtt-amt ${is_in ? "in" : "out"}">${is_in ? "+" : "−"} ${this.money(t.amount)}</span>
+					<span class="rtt-dir ${is_in ? "in" : "out"}" title="${is_in ? __("Money in") : __("Money out")}">${is_in ? ICON.din2 : ICON.dout}</span>
 				</div>
-				<div class="rtt-txn-desc" title="${esc(t.description)}">${esc(t.description || __("No narration"))}</div>
+				<div class="rtt-txn-row rtt-txn-main">
+					<div class="rtt-txn-desc" title="${esc(t.description)}">${esc(t.description || __("No narration"))}</div>
+					<span class="rtt-amt ${is_in ? "in" : "out"}">${this.money(t.amount)}</span>
+				</div>
 				${partial ? `<div class="rtt-left-amt">${__("{0} still to match", [this.money(t.unallocated_amount)])}</div>` : ""}
 				<div class="rtt-txn-match" data-match="${esc(t.name)}">${this.txn_match_html(t)}</div>
 			</div>`;
@@ -1159,7 +1201,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			const $p = this.$body.find(".rtt-panel");
 			const t = this.state.selected;
 			if (!t) {
-				$p.html(this.empty_html(__("Select a bank line"), __("Pick a line on the left to match it with your books or create the entry.")));
+				$p.html(`<div class="rtt-pick">${ICON.receipt}<div>${__("Select a transaction to match and reconcile with vouchers")}</div></div>`);
 				return;
 			}
 			const is_in = t.direction === "Receive";
@@ -2876,9 +2918,153 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 		}
 
 		// ============================================================ CLEARANCE REPORT (incl. needs correction)
+		// ============================================================ TRANSACTIONS (every bank line of the period)
+		render_transactions() {
+			const ts = (this.tx = this.tx || { status: "all", search: "", direction: "all", rows: [] });
+			this.$body.html(`
+				<div class="rtt-tx">
+					<div class="rtt-filters rtt-tx-filters">
+						<div class="rtt-search-wrap">${ICON.search}<input class="rtt-input rtt-tx-search" placeholder="${__("Search")}" title="${esc(__("Search narration, reference or party"))}" value="${esc(ts.search)}"><span class="rtt-results"><b class="rtt-tx-n">0</b> ${__("results")}</span></div>
+						<label class="rtt-sel-wrap" title="${esc(__("Status"))}">${ICON.list}<select class="rtt-input rtt-tx-status">
+							<option value="all">${__("All")}</option>
+							<option value="unreconciled" ${ts.status === "unreconciled" ? "selected" : ""}>${__("Unreconciled")}</option>
+							<option value="reconciled" ${ts.status === "reconciled" ? "selected" : ""}>${__("Reconciled")}</option>
+						</select>${ICON.down}</label>
+						<label class="rtt-sel-wrap" title="${esc(__("Money in or out"))}">${ICON.inout}<select class="rtt-input rtt-tx-direction">
+							<option value="all">${__("All")}</option>
+							<option value="in" ${ts.direction === "in" ? "selected" : ""}>${__("Money in")}</option>
+							<option value="out" ${ts.direction === "out" ? "selected" : ""}>${__("Money out")}</option>
+						</select>${ICON.down}</label>
+					</div>
+					<div class="rtt-tx-table"></div>
+				</div>`);
+			const $t = this.$body.find(".rtt-tx");
+			$t.find(".rtt-tx-search").on(
+				"input",
+				frappe.utils.debounce((e) => {
+					ts.search = e.target.value;
+					this.tx_load();
+				}, 300)
+			);
+			$t.find(".rtt-tx-status").on("change", (e) => {
+				ts.status = e.target.value;
+				this.tx_load();
+			});
+			$t.find(".rtt-tx-direction").on("change", (e) => {
+				ts.direction = e.target.value;
+				this.tx_load();
+			});
+			$t.on("click", "[data-act=tx-undo]", (e) => {
+				e.stopPropagation();
+				busy($(e.currentTarget), this.undo($(e.currentTarget).attr("data-name"))).catch(noop);
+			});
+			$t.on("click", "tr[data-open]", (e) => {
+				if ($(e.target).closest("a, button").length) return;
+				this.open_in_match($(e.currentTarget).attr("data-open"));
+			});
+			$t.on("click", "[data-act=tx-more]", (e) => busy($(e.currentTarget), this.tx_load(true)).catch(noop));
+			this.tx_load();
+		}
+
+		tx_load(append = false) {
+			const ts = this.tx;
+			if (!append) ts.start = 0;
+			const $box = this.$body.find(".rtt-tx-table");
+			if (!append) $box.html(`<div class="rtt-skel rtt-skel-tall"></div>`);
+			const token = (this.tx_token = (this.tx_token || 0) + 1);
+			return call("get_transactions", {
+				bank_account: this.state.account,
+				from_date: this.state.from,
+				to_date: this.state.to,
+				status: ts.status,
+				direction: ts.direction,
+				search: ts.search,
+				start: ts.start,
+				page_length: 500,
+			})
+				.then((r) => {
+					if (token !== this.tx_token || this.state.tab !== "transactions") return;
+					ts.rows = (append ? ts.rows : []).concat(r.transactions);
+					ts.start = r.start + r.transactions.length;
+					ts.has_more = r.transactions.length === r.page_length;
+					this.$body.find(".rtt-tx-n").text(cint((r.counts || {})[ts.status]));
+					this.tx_render();
+				})
+				.catch(() => {
+					if (!append) $box.html(this.empty_html(__("Could not load bank lines"), __("Please try again.")));
+				});
+		}
+
+		tx_render() {
+			const ts = this.tx;
+			const $box = this.$body.find(".rtt-tx-table");
+			if (!ts.rows.length) {
+				$box.html(this.empty_html(__("No bank lines"), __("Nothing matches these filters in the selected period.")));
+				return;
+			}
+			const status = (t) =>
+				t.is_reconciled
+					? `<span class="rtt-pill rtt-pill-green">${__("Reconciled")}</span>`
+					: flt(t.unallocated_amount) < flt(t.amount) - 0.005
+					? `<span class="rtt-pill rtt-pill-amber">${__("Partly reconciled")}</span>`
+					: `<span class="rtt-pill rtt-pill-red">${__("Unreconciled")}</span>`;
+			$box.html(`
+				<div class="rtt-table-wrap rtt-tx-wrap"><table class="rtt-table rtt-tx-tbl">
+				<thead><tr><th>${__("Date")}</th><th>${__("Description")}</th><th>${__("Reference")}</th><th class="r">${__("Money in")}</th><th class="r">${__(
+					"Money out"
+				)}</th><th>${__("Status")}</th><th>${__("Matched with")}</th><th></th></tr></thead>
+				<tbody>${ts.rows
+					.map((t) => {
+						const is_in = t.direction === "Receive";
+						const open = !t.is_reconciled;
+						return `<tr ${open ? `data-open="${esc(t.name)}" class="rtt-tx-open" title="${esc(__("Open in Match and Reconcile"))}"` : ""}>
+							<td>${user_date(t.date)}</td>
+							<td class="rtt-tx-desc">${esc(t.description || "")}</td>
+							<td class="rtt-tx-ref" title="${esc(t.reference_number || t.transaction_id || "")}">${esc(t.reference_number || t.transaction_id || "")}</td>
+							<td class="r rtt-green">${is_in ? this.money(t.amount) : ""}</td>
+							<td class="r">${is_in ? "" : this.money(t.amount)}</td>
+							<td>${status(t)}</td>
+							<td class="rtt-tx-v">${this.vouchers_html(t.vouchers)}</td>
+							<td class="r">${
+								t.is_reconciled || flt(t.allocated_amount) > 0
+									? `<button class="btn btn-xs btn-default" data-act="tx-undo" data-name="${esc(t.name)}">${__("Undo")}</button>`
+									: `<span class="rtt-tx-go">${ICON.right}</span>`
+							}</td>
+						</tr>`;
+					})
+					.join("")}</tbody></table></div>
+				${ts.has_more ? `<button class="btn btn-default btn-sm rtt-more" data-act="tx-more">${__("Load more")}</button>` : ""}`);
+		}
+
+		// a line picked on the Transactions tab opens on Match and Reconcile, filters cleared so it is in the list
+		open_in_match(name) {
+			Object.assign(this.state, { search: "", amount: "", direction: "all" });
+			this.pending_select = name;
+			this.set_tab("match");
+		}
+
+		// ============================================================ INCORRECTLY CLEARED
+		render_incorrect() {
+			this.$body.html(`<div class="rtt-skel rtt-skel-tall"></div>`);
+			call("get_incorrectly_cleared", { bank_account: this.state.account, from_date: this.state.from, to_date: this.state.to })
+				.then((ic) => {
+					if (this.state.tab !== "incorrect") return;
+					this.$body.html(`
+						<p class="rtt-lead">${__("Payments and journals posted to {0} from {1} to {2} that are marked as cleared but do not agree with the bank statement.", [
+							`<b>${esc(this.account.account)}</b>`,
+							`<b>${user_date(this.state.from)}</b>`,
+							`<b>${user_date(this.state.to)}</b>`,
+						])}</p>
+						<div class="rtt-clr-table"></div>`);
+					this.draw_incorrect((ic && ic.rows) || []);
+				})
+				.catch(() => this.$body.html(this.empty_html(__("Could not load the report"), __("Please try again."))));
+		}
+
+		// ============================================================ CLEARANCE SUMMARY
 		render_clearance() {
 			this.$body.html(`<div class="rtt-skel rtt-skel-tall"></div>`);
-			this.clr_filter = this.clr_filter || "total";
+			if (!this.clr_filter || this.clr_filter === "incorrect") this.clr_filter = "total";
 			const args = { bank_account: this.state.account, from_date: this.state.from, to_date: this.state.to };
 			Promise.all([call("get_clearance_summary", args), call("get_incorrectly_cleared", args).catch(() => ({ rows: [] }))])
 				.then(([r, ic]) => {
@@ -2903,8 +3089,10 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 							${tile("incorrect", __("Needs correction"), bad.length, null, bad.length ? "bad" : "")}
 						</div>
 						<div class="rtt-clr-table"></div>`);
-					const draw = () => (this.clr_filter === "incorrect" ? this.draw_incorrect(bad) : this.draw_clearance(r.rows));
+					const draw = () => this.draw_clearance(r.rows);
 					this.$body.find(".rtt-tile[data-f]").on("click", (e) => {
+						// the entries that need correction have their own tab, as in v16
+						if ($(e.currentTarget).attr("data-f") === "incorrect") return this.set_tab("incorrect");
 						this.clr_filter = $(e.currentTarget).attr("data-f");
 						this.$body.find(".rtt-tile").removeClass("active");
 						$(e.currentTarget).addClass("active");
@@ -2983,7 +3171,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 						.then((res) => {
 							frappe.show_alert({ message: __("{0} entries reset", [res.reset.length]), indicator: "green" });
 							this.refresh_summary();
-							this.render_clearance();
+							this.render_tab();
 						})
 						.catch(noop)
 				);

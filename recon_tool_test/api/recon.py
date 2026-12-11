@@ -1277,11 +1277,11 @@ def get_incorrectly_cleared(bank_account, from_date, to_date):
 		reasons = []
 		link = links.get((r.doctype, r.name))
 		if getdate(r.clearance_date) < getdate(r.posting_date):
-			reasons.append(_("Cleared before posting date"))
+			reasons.append(_("Cleared Before Posting Date"))
 		if not link:
-			reasons.append(_("No bank statement line linked"))
+			reasons.append(_("No Bank Statement Line Linked"))
 		elif getdate(link.date) != getdate(r.clearance_date):
-			reasons.append(_("Clearance date differs from bank line date ({0})").format(frappe.format(link.date, "Date")))
+			reasons.append(_("Clearance Date Differs from Bank Line Date ({0})").format(frappe.format(link.date, "Date")))
 		if not reasons:
 			continue
 		r.amount = flt(r.debit) - flt(r.credit)

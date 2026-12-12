@@ -19,6 +19,8 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 	const RULE_KEY = "rtt_entry_rules_v1";
 	const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 	const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+	// the page opens on every line from 2001 up to today
+	const FIRST_DATE = "2001-01-01";
 	// a match scoring this much is sure enough to reconcile without asking
 	const SURE = 86;
 	// engine score: exact amount 40, same date 22 / within 3 days 16, reference 24, party 12 ...
@@ -203,10 +205,11 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			this.state = {
 				company: prefs.company,
 				account: prefs.account,
-				from: prefs.from,
-				to: prefs.to,
+				from: FIRST_DATE,
+				to: ymd(today()),
 				tab: "match",
-				status: "unreconciled",
+				// reconciled and unreconciled lines together, each tagged
+				status: "all",
 				search: "",
 				amount: "",
 				direction: "all",
@@ -257,11 +260,6 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 				return;
 			}
 			this.apply_init(data);
-			if (!this.state.from || !this.state.to) {
-				const fy = this.fiscal_years[0];
-				this.state.from = fy ? fy.from : ymd(month_start(today()));
-				this.state.to = ymd(today());
-			}
 			this.render_shell();
 			this.bind();
 			this.ready = true;
@@ -473,7 +471,10 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 		close_pops(reset_label) {
 			const was_picking = this.cal && this.cal.picking;
 			this.$root.find(".rtt-pop").addClass("hidden");
+			const start = was_picking && this.cal.start;
 			this.cal = null;
+			// only a start date picked: the range runs up to today
+			if (reset_label && start) return this.apply_range(start, ymd(start) > ymd(today()) ? start : today());
 			if (reset_label && was_picking) this.update_range_label();
 		}
 
@@ -502,6 +503,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			const last_month = new Date(t.getFullYear(), t.getMonth() - 1, 1);
 			const [fy, pfy] = this.fiscal_years || [];
 			return [
+				{ label: __("All Dates"), from: parse(FIRST_DATE), to: t },
 				{ label: __("Today"), from: t, to: t },
 				{ label: __("This Week"), from: week_start, to: add_days(week_start, 6) },
 				{ label: __("Last Week"), from: add_days(week_start, -7), to: add_days(week_start, -1) },
@@ -572,7 +574,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			const grid_start = add_days(first, -first.getDay());
 			const now = today();
 			const years = [];
-			for (let yy = now.getFullYear() - 19; yy <= now.getFullYear() + 1; yy++) years.push(yy);
+			for (let yy = 2001; yy <= now.getFullYear() + 1; yy++) years.push(yy);
 			if (!years.includes(y)) years.push(y);
 			years.sort((a, b) => a - b);
 			let cells = "";
@@ -649,6 +651,11 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 				const a = this.user_to_ymd(parts[0]);
 				const b = this.user_to_ymd(parts[1]);
 				if (a && b) return this.apply_range(parse(a <= b ? a : b), parse(a <= b ? b : a));
+			}
+			// one date typed: from that date up to today
+			if (parts.length === 1) {
+				const one = this.user_to_ymd(parts[0]);
+				if (one) return this.apply_range(parse(one), one > ymd(today()) ? parse(one) : today());
 			}
 			const p = this.parse_range(q.toLowerCase());
 			if (p) return this.apply_range(p.from, p.to);
@@ -978,6 +985,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			<div class="rtt-txn ${is_in ? "is-in" : "is-out"} ${t.is_reconciled ? "is-done" : ""}" data-name="${esc(t.name)}">
 				<div class="rtt-txn-row">
 					<span class="rtt-date">${user_date(t.date)}</span>
+					${t.is_reconciled ? `<span class="rtt-pill rtt-pill-green">${__("Reconciled")}</span>` : partial ? `<span class="rtt-pill rtt-pill-amber">${__("Partly Reconciled")}</span>` : `<span class="rtt-pill rtt-pill-red">${__("Unreconciled")}</span>`}
 					${ref ? `<span class="rtt-ref" title="${esc(ref)}">${__("Ref")}: ${esc(ref)}</span>` : ""}
 					${t.party ? `<span class="rtt-chip">${esc(t.party)}</span>` : ""}
 					<span class="rtt-grow"></span>

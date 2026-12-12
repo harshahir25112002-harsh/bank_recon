@@ -56,6 +56,10 @@ def _txn_summary(row):
 def _get_txn(name, ptype="read"):
 	doc = frappe.get_doc("Bank Transaction", name)
 	doc.check_permission(ptype)
+	# some imports leave a stale unallocated amount (0 on an open line): use ERPNext's own formula,
+	# which save() applies again anyway, so the line can be matched
+	if doc.docstatus == 1:
+		doc.update_allocated_amount()
 	return doc
 
 
@@ -110,7 +114,7 @@ def get_init_data(company=None):
 			frappe.db.sql(
 				"""
 				SELECT bank_account, COUNT(*) FROM `tabBank Transaction`
-				WHERE docstatus = 1 AND unallocated_amount > 0 AND bank_account IN %(names)s
+				WHERE docstatus = 1 AND (ABS(IFNULL(withdrawal, 0) - IFNULL(deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = `tabBank Transaction`.name AND btp_.parenttype = 'Bank Transaction')) > 0.005 AND bank_account IN %(names)s
 				GROUP BY bank_account
 				""",
 				{"names": [a.name for a in accounts]},
@@ -268,10 +272,10 @@ def get_account_summary(bank_account, from_date, to_date):
 		"""
 		SELECT
 			COUNT(*) AS total,
-			SUM(CASE WHEN unallocated_amount <= 0 THEN 1 ELSE 0 END) AS reconciled,
+			SUM(CASE WHEN (ABS(IFNULL(withdrawal, 0) - IFNULL(deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = `tabBank Transaction`.name AND btp_.parenttype = 'Bank Transaction')) <= 0.005 THEN 1 ELSE 0 END) AS reconciled,
 			COALESCE(SUM(deposit), 0) AS total_in,
 			COALESCE(SUM(withdrawal), 0) AS total_out,
-			COALESCE(SUM(CASE WHEN unallocated_amount > 0 THEN unallocated_amount ELSE 0 END), 0) AS open_amount
+			COALESCE(SUM(CASE WHEN (ABS(IFNULL(withdrawal, 0) - IFNULL(deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = `tabBank Transaction`.name AND btp_.parenttype = 'Bank Transaction')) > 0.005 THEN (ABS(IFNULL(withdrawal, 0) - IFNULL(deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = `tabBank Transaction`.name AND btp_.parenttype = 'Bank Transaction')) ELSE 0 END), 0) AS open_amount
 		FROM `tabBank Transaction`
 		WHERE docstatus = 1 AND bank_account = %(bank_account)s
 			AND date BETWEEN %(from_date)s AND %(to_date)s
@@ -338,15 +342,15 @@ def get_transactions(
 		)
 	if flt(amount):
 		values["amount"] = abs(flt(amount))
-		filters.append("(bt.deposit = %(amount)s OR bt.withdrawal = %(amount)s OR bt.unallocated_amount = %(amount)s)")
+		filters.append("(bt.deposit = %(amount)s OR bt.withdrawal = %(amount)s OR (ABS(IFNULL(bt.withdrawal, 0) - IFNULL(bt.deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = bt.name AND btp_.parenttype = 'Bank Transaction')) = %(amount)s)")
 
 	common = " AND ".join(base + filters)
 	counts = frappe.db.sql(
 		f"""
 		SELECT
 			COUNT(*) AS all_count,
-			SUM(CASE WHEN bt.unallocated_amount > 0 THEN 1 ELSE 0 END) AS unreconciled,
-			SUM(CASE WHEN bt.unallocated_amount <= 0 THEN 1 ELSE 0 END) AS reconciled
+			SUM(CASE WHEN (ABS(IFNULL(bt.withdrawal, 0) - IFNULL(bt.deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = bt.name AND btp_.parenttype = 'Bank Transaction')) > 0.005 THEN 1 ELSE 0 END) AS unreconciled,
+			SUM(CASE WHEN (ABS(IFNULL(bt.withdrawal, 0) - IFNULL(bt.deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = bt.name AND btp_.parenttype = 'Bank Transaction')) <= 0.005 THEN 1 ELSE 0 END) AS reconciled
 		FROM `tabBank Transaction` bt WHERE {common}
 		""",
 		values,
@@ -355,15 +359,15 @@ def get_transactions(
 
 	where = base + filters
 	if status == "unreconciled":
-		where.append("bt.unallocated_amount > 0")
+		where.append("(ABS(IFNULL(bt.withdrawal, 0) - IFNULL(bt.deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = bt.name AND btp_.parenttype = 'Bank Transaction')) > 0.005")
 	elif status == "reconciled":
-		where.append("bt.unallocated_amount <= 0")
+		where.append("(ABS(IFNULL(bt.withdrawal, 0) - IFNULL(bt.deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = bt.name AND btp_.parenttype = 'Bank Transaction')) <= 0.005")
 	order = "ASC" if sort == "asc" else "DESC"
 	rows = frappe.db.sql(
 		f"""
 		SELECT bt.name, bt.date, bt.description, bt.reference_number, bt.transaction_id, bt.transaction_type,
 			bt.bank_party_name, bt.party_type, bt.party, bt.deposit, bt.withdrawal, bt.allocated_amount,
-			bt.unallocated_amount, bt.status, bt.currency
+			(ABS(IFNULL(bt.withdrawal, 0) - IFNULL(bt.deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = bt.name AND btp_.parenttype = 'Bank Transaction')) AS unallocated_amount, bt.status, bt.currency
 		FROM `tabBank Transaction` bt
 		WHERE {" AND ".join(where)}
 		ORDER BY bt.date {order}, bt.creation {order}
@@ -859,7 +863,7 @@ def auto_match(bank_account, from_date, to_date, names=None, threshold=None, inc
 		"docstatus = 1",
 		"bank_account = %(bank_account)s",
 		"date BETWEEN %(from_date)s AND %(to_date)s",
-		"unallocated_amount > 0",
+		"(ABS(IFNULL(withdrawal, 0) - IFNULL(deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = `tabBank Transaction`.name AND btp_.parenttype = 'Bank Transaction')) > 0.005",
 	]
 	if names:
 		values["names"] = names
@@ -867,7 +871,7 @@ def auto_match(bank_account, from_date, to_date, names=None, threshold=None, inc
 	txns = frappe.db.sql(
 		f"""
 		SELECT name, date, description, reference_number, transaction_id, transaction_type, bank_party_name,
-			deposit, withdrawal, bank_account, unallocated_amount
+			deposit, withdrawal, bank_account, (ABS(IFNULL(withdrawal, 0) - IFNULL(deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = `tabBank Transaction`.name AND btp_.parenttype = 'Bank Transaction')) AS unallocated_amount
 		FROM `tabBank Transaction` WHERE {" AND ".join(where)}
 		ORDER BY date ASC LIMIT 500
 		""",

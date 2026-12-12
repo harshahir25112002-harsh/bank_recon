@@ -218,6 +218,8 @@ def _get_transaction_doc(name):
 	doc = frappe.get_doc("Bank Transaction", name)
 	if doc.docstatus != 1:
 		frappe.throw(_("Only submitted Bank Transactions can be reconciled"))
+	# a stale unallocated amount from some imports: recompute with ERPNext's own formula (in memory)
+	doc.update_allocated_amount()
 	return doc
 
 
@@ -373,7 +375,7 @@ def get_bank_transactions(
 		"bt.date BETWEEN %(from_date)s AND %(to_date)s",
 	]
 	if status in ("unmatched", "matched"):
-		where.append("bt.unallocated_amount > 0" if status == "unmatched" else "bt.unallocated_amount <= 0")
+		where.append("(ABS(IFNULL(bt.withdrawal, 0) - IFNULL(bt.deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = bt.name AND btp_.parenttype = 'Bank Transaction')) > 0.005" if status == "unmatched" else "(ABS(IFNULL(bt.withdrawal, 0) - IFNULL(bt.deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = bt.name AND btp_.parenttype = 'Bank Transaction')) <= 0.005")
 	if search:
 		values["search"] = f"%{search}%"
 		where.append(
@@ -406,7 +408,7 @@ def get_bank_transactions(
 			bt.bank_account,
 			ba.account AS bank_gl_account,
 			bt.allocated_amount,
-			bt.unallocated_amount,
+			(ABS(IFNULL(bt.withdrawal, 0) - IFNULL(bt.deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = bt.name AND btp_.parenttype = 'Bank Transaction')) AS unallocated_amount,
 			bt.status
 		FROM `tabBank Transaction` bt
 		INNER JOIN `tabBank Account` ba ON ba.name = bt.bank_account
@@ -428,8 +430,8 @@ def get_bank_transactions(
 		SELECT
 			COALESCE(SUM(deposit - withdrawal), 0) AS bank_balance,
 			COALESCE(SUM(allocated_amount), 0) AS allocated_total,
-			COALESCE(SUM(unallocated_amount), 0) AS unallocated_total,
-			SUM(CASE WHEN unallocated_amount > 0 THEN 1 ELSE 0 END) AS unmatched_count
+			COALESCE(SUM((ABS(IFNULL(withdrawal, 0) - IFNULL(deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = `tabBank Transaction`.name AND btp_.parenttype = 'Bank Transaction'))), 0) AS unallocated_total,
+			SUM(CASE WHEN (ABS(IFNULL(withdrawal, 0) - IFNULL(deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = `tabBank Transaction`.name AND btp_.parenttype = 'Bank Transaction')) > 0.005 THEN 1 ELSE 0 END) AS unmatched_count
 		FROM `tabBank Transaction`
 		WHERE docstatus = 1
 			AND bank_account = %(bank_account)s
@@ -966,7 +968,7 @@ def auto_reconcile(bank_account, from_date, to_date, threshold=86, transaction_n
 		"docstatus = 1",
 		"bank_account = %(bank_account)s",
 		"date BETWEEN %(from_date)s AND %(to_date)s",
-		"unallocated_amount > 0",
+		"(ABS(IFNULL(withdrawal, 0) - IFNULL(deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = `tabBank Transaction`.name AND btp_.parenttype = 'Bank Transaction')) > 0.005",
 	]
 	if transaction_names:
 		names = [frappe.db.escape(name) for name in transaction_names]
@@ -974,7 +976,7 @@ def auto_reconcile(bank_account, from_date, to_date, threshold=86, transaction_n
 	transactions = frappe.db.sql(
 		f"""
 		SELECT name, date, description, reference_number, transaction_id, bank_party_name,
-			deposit, withdrawal, bank_account, unallocated_amount
+			deposit, withdrawal, bank_account, (ABS(IFNULL(withdrawal, 0) - IFNULL(deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = `tabBank Transaction`.name AND btp_.parenttype = 'Bank Transaction')) AS unallocated_amount
 		FROM `tabBank Transaction`
 		WHERE {' AND '.join(where)}
 		ORDER BY date ASC
@@ -1320,12 +1322,12 @@ def auto_reconcile_internal_transfer(bank_account, from_date, to_date, threshold
 	transactions = frappe.db.sql(
 		"""
 		SELECT name, date, description, reference_number, transaction_id, transaction_type,
-			bank_party_name, bank_account, deposit, withdrawal, unallocated_amount
+			bank_party_name, bank_account, deposit, withdrawal, (ABS(IFNULL(withdrawal, 0) - IFNULL(deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = `tabBank Transaction`.name AND btp_.parenttype = 'Bank Transaction')) AS unallocated_amount
 		FROM `tabBank Transaction`
 		WHERE docstatus = 1
 			AND bank_account = %(bank_account)s
 			AND date BETWEEN %(from_date)s AND %(to_date)s
-			AND unallocated_amount > 0
+			AND (ABS(IFNULL(withdrawal, 0) - IFNULL(deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = `tabBank Transaction`.name AND btp_.parenttype = 'Bank Transaction')) > 0.005
 		ORDER BY date ASC
 		LIMIT %(limit)s
 		""",
@@ -1384,7 +1386,7 @@ def _find_internal_transfer_pair(ctx, transaction):
 		FROM `tabBank Transaction` bt
 		INNER JOIN `tabBank Account` ba ON ba.name = bt.bank_account
 		WHERE bt.docstatus = 1
-			AND bt.unallocated_amount > 0
+			AND (ABS(IFNULL(bt.withdrawal, 0) - IFNULL(bt.deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = bt.name AND btp_.parenttype = 'Bank Transaction')) > 0.005
 			AND bt.bank_account != %(bank_account)s
 			AND ba.company = %(company)s
 			AND bt.date BETWEEN %(from_date)s AND %(to_date)s

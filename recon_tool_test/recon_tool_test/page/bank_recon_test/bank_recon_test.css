@@ -151,6 +151,8 @@ select.rtt-input { padding-right: 6px; cursor: pointer; }
 .rtt-d { --band: #f0f1f2; position: relative; height: 34px; padding: 0; border: 0; background: transparent; }
 .rtt-d span { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 8px; font-size: 13px; color: var(--rtt-strong); font-variant-numeric: tabular-nums; }
 .rtt-d.other span { color: #b4bac0; }
+.rtt-d.future { cursor: not-allowed; }
+.rtt-d.future span { color: #d5d9dd; background: transparent !important; }
 .rtt-d.today span { box-shadow: inset 0 0 0 1px #c9ced3; font-weight: 600; }
 .rtt-d:hover span { background: #e9ebed; }
 .rtt-d.in { background: var(--band); }

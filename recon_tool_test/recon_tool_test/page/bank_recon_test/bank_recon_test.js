@@ -19,7 +19,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 	const RULE_KEY = "rtt_entry_rules_v1";
 	const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 	const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
-	// the page opens on every line from 2001 up to today
+	// dates can be picked from 2001 up to today, never in the future
 	const FIRST_DATE = "2001-01-01";
 	// a match scoring this much is sure enough to reconcile without asking
 	const SURE = 86;
@@ -205,7 +205,8 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			this.state = {
 				company: prefs.company,
 				account: prefs.account,
-				from: FIRST_DATE,
+				// From: the client's own choice (remembered); To: today unless the client picks another day
+				from: prefs.from,
 				to: ymd(today()),
 				tab: "match",
 				// reconciled and unreconciled lines together, each tagged
@@ -260,6 +261,10 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 				return;
 			}
 			this.apply_init(data);
+			if (!this.state.from || this.state.from > this.state.to) {
+				const fy = this.fiscal_years[0];
+				this.state.from = fy && fy.from <= this.state.to ? fy.from : ymd(month_start(today()));
+			}
 			this.render_shell();
 			this.bind();
 			this.ready = true;
@@ -516,7 +521,10 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 				fy && { label: __("Fiscal Year to Date"), from: parse(fy.from), to: t },
 				{ label: __("Last 30 Days"), from: add_days(t, -29), to: t },
 				{ label: __("Last 90 Days"), from: add_days(t, -89), to: t },
-			].filter(Boolean);
+			]
+				.filter(Boolean)
+				// nothing runs past today
+				.map((x) => (ymd(x.to) > ymd(t) ? { ...x, to: t } : x));
 		}
 
 		fy_quarters() {
@@ -574,14 +582,15 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			const grid_start = add_days(first, -first.getDay());
 			const now = today();
 			const years = [];
-			for (let yy = 2001; yy <= now.getFullYear() + 1; yy++) years.push(yy);
+			for (let yy = 2001; yy <= today().getFullYear(); yy++) years.push(yy);
 			if (!years.includes(y)) years.push(y);
 			years.sort((a, b) => a - b);
 			let cells = "";
 			for (let i = 0; i < 42; i++) {
 				const d = add_days(grid_start, i);
 				const cls = ["rtt-d", d.getMonth() !== mo ? "other" : "", ymd(d) === ymd(now) ? "today" : "", i % 7 === 0 ? "rs" : "", i % 7 === 6 ? "re" : ""].filter(Boolean).join(" ");
-				cells += `<button type="button" class="${cls}" data-d="${ymd(d)}"><span>${d.getDate()}</span></button>`;
+				const future = ymd(d) > ymd(today());
+				cells += `<button type="button" class="${cls}${future ? " future" : ""}" data-d="${ymd(d)}" ${future ? "disabled" : ""}><span>${d.getDate()}</span></button>`;
 			}
 			const nav = (dir) =>
 				`<button type="button" class="rtt-cal-nav" data-nav="${dir}" aria-label="${dir < 0 ? __("Previous month") : __("Next month")}">${dir < 0 ? ICON.left : ICON.right}</button>`;
@@ -636,6 +645,11 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 		}
 
 		apply_range(from, to) {
+			// no future dates: a preset or typed range ending later stops at today
+			const t = today();
+			if (ymd(to) > ymd(t)) to = t;
+			if (ymd(from) > ymd(to)) from = to;
+			if (ymd(from) < FIRST_DATE) from = parse(FIRST_DATE);
 			this.state.from = ymd(from);
 			this.state.to = ymd(to);
 			this.close_pops();

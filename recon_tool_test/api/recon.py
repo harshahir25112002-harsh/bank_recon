@@ -350,7 +350,8 @@ def get_transactions(
 		SELECT
 			COUNT(*) AS all_count,
 			SUM(CASE WHEN (ABS(IFNULL(bt.withdrawal, 0) - IFNULL(bt.deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = bt.name AND btp_.parenttype = 'Bank Transaction')) > 0.005 THEN 1 ELSE 0 END) AS unreconciled,
-			SUM(CASE WHEN (ABS(IFNULL(bt.withdrawal, 0) - IFNULL(bt.deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = bt.name AND btp_.parenttype = 'Bank Transaction')) <= 0.005 THEN 1 ELSE 0 END) AS reconciled
+			SUM(CASE WHEN (ABS(IFNULL(bt.withdrawal, 0) - IFNULL(bt.deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = bt.name AND btp_.parenttype = 'Bank Transaction')) <= 0.005 THEN 1 ELSE 0 END) AS reconciled,
+			SUM(CASE WHEN (ABS(IFNULL(bt.withdrawal, 0) - IFNULL(bt.deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = bt.name AND btp_.parenttype = 'Bank Transaction')) > 0.005 AND (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = bt.name AND btp_.parenttype = 'Bank Transaction') > 0.005 THEN 1 ELSE 0 END) AS partly
 		FROM `tabBank Transaction` bt WHERE {common}
 		""",
 		values,
@@ -358,7 +359,10 @@ def get_transactions(
 	)[0]
 
 	where = base + filters
-	if status == "unreconciled":
+	if status == "partly":
+		# part of the line is matched, the rest still open
+		where.append("(ABS(IFNULL(bt.withdrawal, 0) - IFNULL(bt.deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = bt.name AND btp_.parenttype = 'Bank Transaction')) > 0.005 AND (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = bt.name AND btp_.parenttype = 'Bank Transaction') > 0.005")
+	elif status == "unreconciled":
 		where.append("(ABS(IFNULL(bt.withdrawal, 0) - IFNULL(bt.deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = bt.name AND btp_.parenttype = 'Bank Transaction')) > 0.005")
 	elif status == "reconciled":
 		where.append("(ABS(IFNULL(bt.withdrawal, 0) - IFNULL(bt.deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = bt.name AND btp_.parenttype = 'Bank Transaction')) <= 0.005")
@@ -428,6 +432,7 @@ def get_transactions(
 			"unreconciled": cint(counts.unreconciled),
 			"reconciled": cint(counts.reconciled),
 			"all": cint(counts.all_count),
+			"partly": cint(counts.partly),
 		},
 		"start": values["start"],
 		"page_length": values["page_length"],

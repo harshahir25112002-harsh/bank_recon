@@ -333,7 +333,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 					</div>
 					<div class="rtt-dr">
 						<button class="rtt-dr-preset" data-act="presets"><span class="rtt-dr-preset-label">${__("Date Range")}</span>${ICON.down}</button>
-						<input class="rtt-dr-input" spellcheck="false" autocomplete="off" title="${esc(__("Click to pick dates, or type a range like 01-04-2026 - 30-06-2026, Last 30 days, Q1 or May 2026"))}">
+						<input class="rtt-dr-input rtt-dr-from" data-side="from" spellcheck="false" autocomplete="off" title="${esc(__("From date: click to pick, or type it"))}"><span class="rtt-dr-sep">–</span><input class="rtt-dr-input rtt-dr-to" data-side="to" spellcheck="false" autocomplete="off" title="${esc(__("To date: today unless you pick another day"))}">
 						<div class="rtt-pop rtt-preset-pop hidden"></div>
 						<div class="rtt-pop rtt-cal-pop hidden"></div>
 					</div>
@@ -362,7 +362,8 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 		}
 
 		update_range_label() {
-			this.$root.find(".rtt-dr-input").val(`${user_date(this.state.from)} - ${user_date(this.state.to)}`);
+			this.$root.find(".rtt-dr-from").val(user_date(this.state.from));
+			this.$root.find(".rtt-dr-to").val(user_date(this.state.to));
 			const p = this.all_presets().find((x) => ymd(x.from) === this.state.from && ymd(x.to) === this.state.to);
 			this.$root.find(".rtt-dr-preset-label").text(p ? p.label : __("Date Range"));
 		}
@@ -405,11 +406,12 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 				const $b = $(e.currentTarget);
 				this.apply_range(parse($b.attr("data-from")), parse($b.attr("data-to")));
 			});
-			$r.on("mousedown focus", ".rtt-dr-input", () => this.open_calendar());
+			$r.on("mousedown focus", ".rtt-dr-input", (e) => this.open_calendar($(e.currentTarget).attr("data-side")));
+			$r.on("click", "[data-act=cal-today]", () => this.apply_range(parse(this.state.from), today()));
 			$r.on("keydown", ".rtt-dr-input", (e) => {
 				if (e.key === "Enter") {
 					e.preventDefault();
-					this.apply_typed_range(e.target.value);
+					this.apply_typed_date($(e.target).attr("data-side"), e.target.value);
 				} else if (e.key === "Escape") {
 					this.close_pops();
 					this.update_range_label();
@@ -440,7 +442,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			$(document)
 				.off("mousedown.rtt")
 				.on("mousedown.rtt", (e) => {
-					if (!$(e.target).closest(".rtt-pop, .rtt-dr, [data-act=keys]").length) this.close_pops(true);
+					if (!$(e.target).closest(".rtt-pop, .rtt-dr, .rtt-dd, [data-act=keys]").length) this.close_pops(true);
 				});
 			$(document)
 				.off("keydown.rtt")
@@ -476,6 +478,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 		close_pops(reset_label) {
 			const was_picking = this.cal && this.cal.picking;
 			this.$root.find(".rtt-pop").addClass("hidden");
+			this.$root.find(".rtt-dr-input").removeClass("active");
 			const start = was_picking && this.cal.start;
 			this.cal = null;
 			// only a start date picked: the range runs up to today
@@ -556,12 +559,16 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			);
 		}
 
-		open_calendar() {
+		// one calendar per box: From picks the start, To picks the end (with a Today button)
+		open_calendar(side = "from") {
 			const $pop = this.$root.find(".rtt-cal-pop");
-			if (!$pop.hasClass("hidden")) return;
+			if (!$pop.hasClass("hidden") && this.cal && this.cal.side === side) return;
 			this.close_pops();
 			const from = parse(this.state.from);
-			this.cal = { view: month_start(from), start: from, end: parse(this.state.to), picking: false, hover: null };
+			const to = parse(this.state.to);
+			const shown = side === "to" ? new Date(to.getFullYear(), to.getMonth() - 1, 1) : month_start(from);
+			this.cal = { view: shown, start: from, end: to, side, picking: false, hover: null };
+			this.$root.find(".rtt-dr-input").removeClass("active").filter(`[data-side=${side}]`).addClass("active");
 			$pop.removeClass("hidden");
 			this.render_calendar();
 		}
@@ -571,7 +578,11 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			if (!c) return;
 			const left = c.view;
 			const right = new Date(left.getFullYear(), left.getMonth() + 1, 1);
-			this.$root.find(".rtt-cal-pop").html(`<div class="rtt-cal">${this.month_html(left, 0)}${this.month_html(right, 1)}</div>`);
+			this.$root.find(".rtt-cal-pop").html(
+				`<div class="rtt-cal-side">${c.side === "to" ? __("Pick the To date") : __("Pick the From date")}</div>` +
+					`<div class="rtt-cal">${this.month_html(left, 0)}${this.month_html(right, 1)}</div>` +
+					(c.side === "to" ? `<div class="rtt-cal-foot"><button type="button" class="btn btn-xs btn-default" data-act="cal-today">${__("Today")}</button></div>` : "")
+			);
 			this.paint_range();
 		}
 
@@ -630,6 +641,16 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			const c = this.cal;
 			if (!c) return;
 			const d = parse(key);
+			if (c.side) {
+				let from = c.side === "from" ? d : c.start;
+				let to = c.side === "to" ? d : c.end;
+				// a From after the To moves the To along; a To before the From moves the From back
+				if (ymd(to) < ymd(from)) {
+					if (c.side === "from") to = from;
+					else from = to;
+				}
+				return this.apply_range(from, to);
+			}
 			if (!c.picking) {
 				c.start = d;
 				c.end = null;
@@ -656,6 +677,19 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			this.$root.find(".rtt-dr-input").blur();
 			this.update_range_label();
 			this.reload();
+		}
+
+		// a date typed in the From or To box; a whole range typed in either box still works
+		apply_typed_date(side, text) {
+			const one = /\s(?:-|–|to)\s/i.test(String(text)) ? null : this.user_to_ymd(text);
+			if (!one) return this.apply_typed_range(text);
+			let from = side === "from" ? parse(one) : parse(this.state.from);
+			let to = side === "to" ? parse(one) : parse(this.state.to);
+			if (ymd(to) < ymd(from)) {
+				if (side === "from") to = from;
+				else from = to;
+			}
+			this.apply_range(from, to);
 		}
 
 		apply_typed_range(text) {
@@ -829,11 +863,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 								this.state.counts[this.state.status] || 0
 							}</b> ${__("results")}</span></div>
 							<input class="rtt-input rtt-amount" inputmode="decimal" placeholder="${__("Amount")}" value="${esc(this.state.amount)}">
-							<label class="rtt-sel-wrap" title="${esc(__("Money In or Out"))}">${ICON.inout}<select class="rtt-input rtt-direction">
-								<option value="all">${__("In & Out")}</option>
-								<option value="in" ${this.state.direction === "in" ? "selected" : ""}>${__("Money In")}</option>
-								<option value="out" ${this.state.direction === "out" ? "selected" : ""}>${__("Money Out")}</option>
-							</select>${ICON.down}</label>
+							${this.dd_html("direction")}${this.dd_html("status")}
 						</div>
 						<div class="rtt-bulkbar hidden"></div>
 						<div class="rtt-list"></div>
@@ -848,6 +878,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 				this.state.status = $(e.currentTarget).data("status");
 				$m.find(".rtt-subtab").removeClass("active");
 				$(e.currentTarget).addClass("active");
+				this.paint_filters();
 				this.state.selected = null;
 				this.load_txns();
 			});
@@ -870,8 +901,19 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 					this.load_txns();
 				}, 400)
 			);
-			$m.find(".rtt-direction").on("change", (e) => {
-				this.state.direction = e.target.value;
+			$m.on("click", ".rtt-dd-btn", (e) => {
+				e.stopPropagation();
+				const $menu = $(e.currentTarget).siblings(".rtt-dd-menu");
+				const opening = $menu.hasClass("hidden");
+				this.close_pops();
+				if (opening) $menu.removeClass("hidden");
+			});
+			$m.on("click", ".rtt-dd-item", (e) => {
+				const $i = $(e.currentTarget);
+				this.state[$i.closest(".rtt-dd").attr("data-dd")] = $i.attr("data-v");
+				this.close_pops();
+				this.paint_filters();
+				this.state.selected = null;
 				this.load_txns();
 			});
 			$m.on("click", ".rtt-txn", (e) => {
@@ -888,6 +930,37 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			$m.on("click", "[data-act=more]", () => this.load_txns(true));
 			this.render_panel();
 			this.load_txns();
+		}
+
+		// Debits / Credits and Reconciled / Unreconciled dropdowns, as in ERPNext v16
+		dd_options(kind) {
+			if (kind === "direction")
+				return [
+					["all", __("All"), `<span class="rtt-dd-ico rtt-dd-cur">${esc(currency_symbol(this.account.currency) || "₹")}</span>`],
+					["out", __("Debits"), `<span class="rtt-dd-ico out">${ICON.dout}</span>`],
+					["in", __("Credits"), `<span class="rtt-dd-ico in">${ICON.din2}</span>`],
+				];
+			return [
+				["all", __("All"), `<span class="rtt-dd-dot"></span>`],
+				["reconciled", __("Reconciled"), `<span class="rtt-dd-dot green"></span>`],
+				["unreconciled", __("Unreconciled"), `<span class="rtt-dd-dot red"></span>`],
+				["partly", __("Partly Reconciled"), `<span class="rtt-dd-dot amber"></span>`],
+			];
+		}
+
+		dd_html(kind) {
+			const opts = this.dd_options(kind);
+			const cur = opts.find((o) => o[0] === this.state[kind]) || opts[0];
+			const title = kind === "direction" ? __("Debits or Credits") : __("Reconciled or Unreconciled");
+			return `<div class="rtt-dd" data-dd="${kind}"><button type="button" class="rtt-dd-btn" title="${esc(title)}">${cur[2]}<span class="rtt-dd-label">${cur[1]}</span>${ICON.down}</button><div class="rtt-pop rtt-dd-menu hidden">${opts
+				.map(([v, l, ico]) => `<button type="button" class="rtt-dd-item ${v === cur[0] ? "active" : ""}" data-v="${v}">${ico}<span>${l}</span></button>`)
+				.join("")}</div></div>`;
+		}
+
+		// the dropdowns and the status buttons always show the same choice
+		paint_filters() {
+			["direction", "status"].forEach((k) => this.$body.find(`.rtt-dd[data-dd=${k}]`).replaceWith(this.dd_html(k)));
+			this.$body.find(".rtt-subtab").removeClass("active").filter(`[data-status=${this.state.status}]`).addClass("active");
 		}
 
 		load_txns(append = false) {

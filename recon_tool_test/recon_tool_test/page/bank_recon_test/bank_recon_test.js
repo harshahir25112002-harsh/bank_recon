@@ -328,7 +328,6 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 					}
 					<div class="rtt-grow"></div>
 					<div class="rtt-anchor">
-						<button class="rtt-linkbtn" data-act="keys">${ICON.key} ${__("Shortcuts")}</button>
 						<div class="rtt-pop rtt-keys-pop hidden"></div>
 					</div>
 					<div class="rtt-dr">
@@ -579,9 +578,8 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			const left = c.view;
 			const right = new Date(left.getFullYear(), left.getMonth() + 1, 1);
 			this.$root.find(".rtt-cal-pop").html(
-				`<div class="rtt-cal-side">${c.side === "to" ? __("Pick the To date") : __("Pick the From date")}</div>` +
-					`<div class="rtt-cal">${this.month_html(left, 0)}${this.month_html(right, 1)}</div>` +
-					(c.side === "to" ? `<div class="rtt-cal-foot"><button type="button" class="btn btn-xs btn-default" data-act="cal-today">${__("Today")}</button></div>` : "")
+				`<div class="rtt-cal">${this.month_html(left, 0)}${this.month_html(right, 1)}</div>` +
+					`<div class="rtt-cal-foot"><button type="button" class="btn btn-xs btn-default" data-act="cal-today" title="${esc(__("Set the To date to today"))}">${__("To Date: Today")}</button></div>`
 			);
 			this.paint_range();
 		}

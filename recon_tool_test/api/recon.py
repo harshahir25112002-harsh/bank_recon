@@ -912,23 +912,29 @@ def reconcile(bank_transaction, vouchers):
 
 @frappe.whitelist()
 def unreconcile(bank_transaction, cancel_vouchers=None):
-	"""Undo: unlink every voucher from the bank line. Vouchers created moments ago
-	by the same user from this screen can be cancelled too (passed explicitly)."""
+	"""Undo: the bank line goes back to Unreconciled and every Payment / Journal Entry linked to it is
+	cancelled, so a fresh entry can be made. An entry also used by another bank line is only unlinked
+	from this one (cancelling it would break the other line)."""
 	txn = _get_txn(bank_transaction, "write")
+	linked = [(r.payment_document, r.payment_entry) for r in txn.payment_entries if r.payment_document in VOUCHER_DOCTYPES]
 	txn.remove_payment_entries()
-	cancelled = []
-	for voucher in core._as_json(cancel_vouchers, []) or []:
-		doctype, name = voucher.get("doctype"), voucher.get("name")
-		if doctype not in VOUCHER_DOCTYPES or not frappe.db.exists(doctype, name):
+	cancelled, kept = [], []
+	for doctype, name in linked:
+		others = frappe.get_all(
+			"Bank Transaction Payments",
+			filters={"payment_document": doctype, "payment_entry": name, "parenttype": "Bank Transaction", "docstatus": 1, "parent": ["!=", txn.name]},
+			pluck="parent",
+		)
+		if others:
+			kept.append(name)
 			continue
 		doc = frappe.get_doc(doctype, name)
-		recent = doc.creation and (now_datetime() - doc.creation) < timedelta(minutes=30)
-		if doc.docstatus == 1 and doc.owner == frappe.session.user and recent:
+		if doc.docstatus == 1:
 			doc.check_permission("cancel")
 			doc.cancel()
 			cancelled.append(name)
 	frappe.db.commit()
-	return {"status": "ok", "bank_transaction": txn.name, "cancelled": cancelled}
+	return {"status": "ok", "bank_transaction": txn.name, "cancelled": cancelled, "kept": kept}
 
 
 @frappe.whitelist()

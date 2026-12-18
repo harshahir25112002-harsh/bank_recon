@@ -2655,12 +2655,21 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			this.render_accounts();
 		}
 
+		// Undo: the bank line goes back to Unreconciled and its linked entries are cancelled (asked first)
 		undo(txn_name, created = []) {
-			return call("unreconcile", { bank_transaction: txn_name, cancel_vouchers: JSON.stringify(created) }, { freeze: __("Undoing…") }).then((r) => {
-				frappe.show_alert({
-					message: r.cancelled && r.cancelled.length ? __("Undone. Cancelled {0}", [r.cancelled.join(", ")]) : __("Reconciliation Undone"),
-					indicator: "blue",
-				});
+			const ask = () =>
+				new Promise((resolve, reject) =>
+					frappe.confirm(
+						__("Undo this reconciliation? The bank line goes back to Unreconciled and the linked Payment / Journal Entry is cancelled, so you can create a new one."),
+						resolve,
+						reject
+					)
+				);
+			return ask().then(() => call("unreconcile", { bank_transaction: txn_name, cancel_vouchers: JSON.stringify(created) }, { freeze: __("Undoing…") })).then((r) => {
+				const bits = [];
+				if (r.cancelled && r.cancelled.length) bits.push(__("Cancelled {0}", [r.cancelled.join(", ")]));
+				if (r.kept && r.kept.length) bits.push(__("{0} Kept: Also Used by Another Bank Line", [r.kept.join(", ")]));
+				frappe.show_alert({ message: [__("Reconciliation Undone")].concat(bits).join(". "), indicator: "blue" });
 				this.bump_account_count(1);
 				this.refresh_summary();
 				if (this.state.tab === "match") {

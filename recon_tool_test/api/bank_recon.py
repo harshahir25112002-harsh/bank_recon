@@ -219,6 +219,32 @@ def _detect_actions(transaction):
 	return actions
 
 
+def _set_party_from_vouchers(transaction):
+	"""Fill the bank line's Payment From / To (Customer, Supplier, Employee, Shareholder ...) from the
+	first linked voucher that has a party, when the line has none yet. Both fields are allowed on submit."""
+	if transaction.party_type and transaction.party:
+		return
+	for row in transaction.get("payment_entries") or []:
+		party_type = party = None
+		if row.payment_document == "Payment Entry":
+			party_type, party = frappe.db.get_value("Payment Entry", row.payment_entry, ["party_type", "party"]) or (None, None)
+		elif row.payment_document == "Journal Entry":
+			hit = frappe.db.get_value(
+				"Journal Entry Account",
+				{"parent": row.payment_entry, "parenttype": "Journal Entry", "party": ["is", "set"]},
+				["party_type", "party"],
+				order_by="idx asc",
+			)
+			party_type, party = hit or (None, None)
+		elif row.payment_document in ("Sales Invoice", "Purchase Invoice"):
+			field = "customer" if row.payment_document == "Sales Invoice" else "supplier"
+			party = frappe.db.get_value(row.payment_document, row.payment_entry, field)
+			party_type = "Customer" if field == "customer" else "Supplier"
+		if party_type and party:
+			transaction.party_type, transaction.party = party_type, party
+			return
+
+
 @frappe.whitelist()
 def reconcile_transaction(bank_transaction, vouchers):
 	_check_perm("Bank Transaction", "write")
@@ -246,6 +272,7 @@ def reconcile_transaction(bank_transaction, vouchers):
 	transaction.allocate_payment_entries()
 	transaction.update_allocated_amount()
 	transaction.set_status()
+	_set_party_from_vouchers(transaction)
 	transaction.save()
 	frappe.db.commit()
 	return {

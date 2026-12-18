@@ -147,6 +147,14 @@ app_version      = "0.0.1"
 # Scheduled Tasks
 # ---------------
 
+# keep "Partly Paid" on invoices paid in part through a reconciled bank line (after ERPNext's
+# midnight job marks them Overdue). Does nothing unless site_config has "rtt_keep_partly_paid": 1.
+scheduler_events = {
+	"cron": {
+		"30 1 * * *": ["recon_tool_test.api.recon.keep_partly_paid"],
+	},
+}
+
 # scheduler_events = {
 # 	"all": [
 # 		"recon_tool_test.tasks.all"

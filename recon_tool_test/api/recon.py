@@ -876,7 +876,61 @@ def _make_payment(
 		pe.set_amounts()
 	pe.insert()
 	pe.submit()
+	_mark_partly_paid([(r.reference_doctype, r.reference_name) for r in pe.references])
 	return pe.name
+
+
+def _total_due(doc):
+	return flt(doc.grand_total if doc.get("disable_rounded_total") else (doc.rounded_total or doc.grand_total))
+
+
+def _mark_partly_paid(invoices):
+	"""A Purchase / Sales Invoice paid in part shows "Partly Paid" even when its due date has passed
+	(ERPNext would show "Overdue"). Only the status field changes; amounts and ledgers are untouched."""
+	for doctype, name in set(invoices):
+		if doctype not in INVOICE_DOCTYPES:
+			continue
+		row = frappe.db.get_value(
+			doctype, name, ["docstatus", "status", "outstanding_amount", "grand_total", "rounded_total", "disable_rounded_total"], as_dict=True
+		)
+		if row and row.docstatus == 1 and row.status == "Overdue" and 0 < flt(row.outstanding_amount) < _total_due(row) - 0.005:
+			frappe.db.set_value(doctype, name, "status", "Partly Paid", update_modified=False)
+
+
+def _invoices_of_vouchers(vouchers):
+	out = []
+	for v in vouchers:
+		if v.get("doctype") == "Payment Entry":
+			out += frappe.get_all(
+				"Payment Entry Reference",
+				filters={"parent": v.get("name"), "parenttype": "Payment Entry", "reference_doctype": ["in", INVOICE_DOCTYPES]},
+				fields=["reference_doctype", "reference_name"],
+				as_list=True,
+			)
+	return out
+
+
+def keep_partly_paid():
+	"""Daily, after ERPNext's own job turns partly paid invoices past due into "Overdue": put back
+	"Partly Paid" on those paid through a reconciled bank line. Off unless the site has
+	``rtt_keep_partly_paid: 1`` in site_config.json."""
+	if not frappe.conf.get("rtt_keep_partly_paid"):
+		return
+	for doctype in INVOICE_DOCTYPES:
+		rows = frappe.db.sql(
+			f"""
+			SELECT DISTINCT inv.name
+			FROM `tab{doctype}` inv
+			JOIN `tabPayment Entry Reference` per ON per.reference_doctype = %(doctype)s AND per.reference_name = inv.name
+			JOIN `tabPayment Entry` pe ON pe.name = per.parent AND pe.docstatus = 1
+			JOIN `tabBank Transaction Payments` btp ON btp.payment_document = 'Payment Entry' AND btp.payment_entry = pe.name
+			JOIN `tabBank Transaction` bt ON bt.name = btp.parent AND bt.docstatus = 1
+			WHERE inv.docstatus = 1 AND inv.status = 'Overdue' AND inv.outstanding_amount > 0
+			""",
+			{"doctype": doctype},
+		)
+		_mark_partly_paid([(doctype, r[0]) for r in rows])
+	frappe.db.commit()
 
 
 def _payment_against_invoices(txn, invoices, **kwargs):
@@ -906,6 +960,9 @@ def reconcile(bank_transaction, vouchers):
 		created.append({"doctype": "Payment Entry", "name": name, "invoices": [i.get("name") for i in invoices]})
 		others.append({"doctype": "Payment Entry", "name": name})
 	result = core.reconcile_transaction(bank_transaction, others)
+	# an existing Payment Entry made against invoices: those paid in part show "Partly Paid"
+	_mark_partly_paid(_invoices_of_vouchers(others))
+	frappe.db.commit()
 	result["created"] = created
 	return result
 

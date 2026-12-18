@@ -1245,9 +1245,11 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 					this.cand_meta = { name: t.name, transfer_pair: r.transfer_pair || null };
 					this.$body.find(".rtt-cand-count").text(s.cand_total).removeClass("hidden");
 					if (this.tr && this.tr.txn === t.name) this.tr.on_pair();
-					// nothing open in the books at all: go straight to Create New Entry
-					if (!append && !search && s.cand_filter === "all" && s.ptab_auto && !s.candidates.length && !s.cand_best.length) {
+					// no Best Match: the entry is not in the books yet, so show Create New Entry with the
+					// suggested type highlighted (no popup while moving through lines; one click opens it)
+					if (!append && !search && s.cand_filter === "all" && s.ptab_auto && !s.cand_best.length) {
 						if (s.ptab !== "create") return this.set_ptab("create", false);
+						return;
 					}
 					if (s.ptab === "match") this.render_candidates();
 				})

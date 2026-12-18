@@ -467,7 +467,8 @@ def detect_party(bank_transaction):
 	txn = _get_txn(bank_transaction)
 	if txn.party_type and txn.party:
 		return {"party_type": txn.party_type, "party": txn.party, "confidence": 100, "source": "bank"}
-	text = " ".join(filter(None, [txn.bank_party_name, txn.description]))
+	# the supplier name is often in the Reference Number too ("TRANSFER TO 4698... / Party Name")
+	text = " ".join(filter(None, [txn.bank_party_name, txn.description, txn.reference_number]))
 	segments = _narration_name_segments(text)
 	if not segments:
 		return None
@@ -482,10 +483,13 @@ def detect_party(bank_transaction):
 			tokens = [t for t in segment.upper().split() if len(t) >= 3]
 			if not tokens:
 				continue
-			anchor = max(tokens, key=len)
+			# the two longest words: one may be spelt differently in the books (Shakthi / Shakti)
+			anchors = sorted(set(tokens) - NARRATION_STOPWORDS, key=len, reverse=True)[:2] or [max(tokens, key=len)]
 			rows = frappe.db.sql(
-				f"SELECT name, `{field}` AS label FROM `tab{party_type}` WHERE `{field}` LIKE %s OR name LIKE %s LIMIT 25",
-				(f"%{anchor}%", f"%{anchor}%"),
+				f"SELECT name, `{field}` AS label FROM `tab{party_type}` WHERE "
+				+ " OR ".join([f"`{field}` LIKE %s OR name LIKE %s"] * len(anchors))
+				+ " LIMIT 40",
+				tuple(v for a in anchors for v in (f"%{a}%", f"%{a}%")),
 				as_dict=True,
 			)
 			seg_tokens = set(tokens)

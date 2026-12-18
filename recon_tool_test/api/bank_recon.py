@@ -18,12 +18,11 @@ PARTY_DOCTYPES = ("Customer", "Supplier", "Employee")
 JOURNAL_PARTY_DOCTYPES = PARTY_DOCTYPES + ("Shareholder",)
 INTERNAL_TRANSFER_KEYWORDS = (
 	"SELF",
-	"TRANSFER",
+	"OWN",
 	"IMPS TO OWN",
-	"FUND TRANSFER",
 	"SWEEP",
-	"BANK TRANSFER",
 	"TRANSFER BETWEEN ACCOUNTS",
+	"BETWEEN ACCOUNTS",
 )
 CONTRA_KEYWORDS = ("CASH DEPOSIT", "CASH WITHDRAWAL", "ATM", "CASH")
 
@@ -176,10 +175,36 @@ def _text_for_detection(transaction):
 	).upper()
 
 
+def _own_account_numbers(bank_account=None):
+	"""Account numbers of the company's other bank accounts (cached for the request)."""
+	cache = getattr(frappe.local, "rtt_own_account_numbers", None)
+	if cache is None:
+		cache = frappe.local.rtt_own_account_numbers = {}
+	if bank_account not in cache:
+		rows = frappe.get_all(
+			"Bank Account",
+			filters={"is_company_account": 1, "name": ["!=", bank_account or ""]},
+			fields=["bank_account_no", "iban"],
+		)
+		numbers = set()
+		for r in rows:
+			for v in (r.bank_account_no, r.iban):
+				digits = re.sub(r"\s", "", v or "").upper()
+				if len(digits) >= 6:
+					numbers.add(digits)
+		cache[bank_account] = numbers
+	return cache[bank_account]
+
+
 def _detect_actions(transaction):
 	text = _text_for_detection(transaction)
 	actions = []
-	internal_hits = [word for word in INTERNAL_TRANSFER_KEYWORDS if word in text]
+	# "TRANSFER" alone is on every NEFT/IMPS line (ICICI: "TO TRANSFER-INB NEFT ... --Supplier"), so it is
+	# an own-account transfer only with SELF / OWN / SWEEP, or another own bank account's number in the text
+	internal_hits = [word for word in INTERNAL_TRANSFER_KEYWORDS if re.search(rf"\b{re.escape(word)}\b", text)]
+	own_numbers = [n for n in _own_account_numbers(transaction.get("bank_account")) if n in text]
+	if own_numbers:
+		internal_hits.append(_("own account {0}").format("…" + own_numbers[0][-4:]))
 	contra_hits = [word for word in CONTRA_KEYWORDS if word in text]
 
 	if internal_hits:

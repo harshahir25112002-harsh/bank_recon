@@ -548,7 +548,7 @@ def _open_vouchers_sql(ctx, is_in):
 	"""
 
 
-def _open_vouchers(ctx, is_in, names=None, search="", entry_type="all", amount=None, start=0, page_length=None, count=False):
+def _open_vouchers(ctx, is_in, names=None, search="", entry_type="all", amount=None, start=0, page_length=None, count=False, window=None):
 	"""Open entries for a bank line, oldest first. ``is_in``: money into the bank needs entries that debit it."""
 	values = {"account": ctx.account, "company": ctx.company, "bank_account": ctx.name}
 	where = ["x.amount > 0.005"]
@@ -561,6 +561,11 @@ def _open_vouchers(ctx, is_in, names=None, search="", entry_type="all", amount=N
 	if amount is not None:
 		where.append("ABS(x.amount - %(amount)s) <= 0.005")
 		values["amount"] = flt(amount)
+	if window:
+		# recon_tool's window: amount within 8% (at least 10) and posting date within N days
+		low, high, from_date, to_date = window
+		where.append("x.amount BETWEEN %(low)s AND %(high)s AND x.posting_date BETWEEN %(from_date)s AND %(to_date)s")
+		values.update({"low": low, "high": high, "from_date": from_date, "to_date": to_date})
 	search = cstr(search).strip()
 	if search:
 		values["like"] = f"%{search}%"
@@ -634,17 +639,23 @@ def get_match_candidates(bank_transaction, search="", entry_type="all", start=0,
 	start, page_length = cint(start), min(cint(page_length) or 50, 200)
 	left = flt(txn.unallocated_amount)
 
+	def window(days):
+		delta = max(10, left * 0.08)
+		return (max(0, left - delta), left + delta, add_days(txn.date, -days), add_days(txn.date, days))
+
 	best = []
 	if start == 0 and left > 0.005:
-		same = _describe_open(txn, _open_vouchers(ctx, is_in, amount=left, page_length=100))
+		same = _describe_open(txn, _open_vouchers(ctx, is_in, amount=left, page_length=100, window=window(30)))
 		same.sort(key=lambda r: (-r["score"], r["date_gap"] if r["date_gap"] is not None else 99999, r["posting_date"]))
 		best = same[:3]
 
 	amount = left if entry_type == "same" else None
-	rows = _open_vouchers(ctx, is_in, search=search, entry_type=entry_type, amount=amount, start=start, page_length=page_length + 1)
+	# no search: only entries recon_tool would offer (close amount, within 15 days); a search looks at all
+	win = None if cstr(search).strip() else window(15)
+	rows = _open_vouchers(ctx, is_in, search=search, entry_type=entry_type, amount=amount, start=start, page_length=page_length + 1, window=win)
 	has_more = len(rows) > page_length
 	entries = _describe_open(txn, rows[:page_length])
-	total = _open_vouchers(ctx, is_in, search=search, entry_type=entry_type, amount=amount, count=True) if start == 0 else None
+	total = _open_vouchers(ctx, is_in, search=search, entry_type=entry_type, amount=amount, count=True, window=win) if start == 0 else None
 
 	# the same amount in/out of another own account within 3 days -> likely the other side of a transfer
 	transfer_pair = None

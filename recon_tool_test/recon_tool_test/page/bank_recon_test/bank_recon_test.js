@@ -1344,7 +1344,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 				const filtered = s.cand_search || s.cand_filter !== "all";
 				$c.html(
 					this.empty_html(
-						filtered ? __("Nothing Matches This Search") : __("No Open Entry in Your Books"),
+						filtered ? __("Nothing Matches This Search") : __("No Matching Entry in Your Books"),
 						filtered
 							? __("Clear the search or pick All to see every open entry.")
 							: __("Make the Payment Entry (for example from the Purchase Invoice), or create it here in one step."),
@@ -1363,8 +1363,10 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 					: s.cand_filter === "all" && !s.cand_search
 					? `<div class="rtt-cand-sec rtt-muted">${__("No open entry has the same amount ({0})", [left])}</div>`
 					: "") +
-					`<div class="rtt-cand-sec">${__("All Open Entries")}<span class="rtt-sec-note">${__("Oldest First · {0} Open", [s.cand_total])}</span></div>` +
-					(rows.length ? rows.map((c) => this.cand_html(c, "")).join("") : `<div class="rtt-muted rtt-pad">${__("No Other Open Entries")}</div>`) +
+					`<div class="rtt-cand-sec">${s.cand_search ? __("Search Results") : __("Possible Matches")}<span class="rtt-sec-note">${
+						s.cand_search ? __("All Open Entries · {0} Found", [s.cand_total]) : __("Amount within 8%, within 15 Days · Oldest First")
+					}</span></div>` +
+					(rows.length ? rows.map((c) => this.cand_html(c, "")).join("") : `<div class="rtt-muted rtt-pad">${__("No Other Close Entries. Search to Look Through All Open Entries.")}</div>`) +
 					(s.cand_more ? `<button class="btn btn-default btn-sm rtt-more" data-act="cand-more">${__("Load More")}</button>` : "")
 			);
 			$c.find("[data-act=cand-more]").on("click", (e) => busy($(e.currentTarget), this.load_candidates(s.cand_search, true)).catch(noop));

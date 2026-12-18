@@ -1,18 +1,21 @@
 """Workspace API for the redesigned Bank Reconciliation page (recon_tool_test).
 
 Builds on the matching/voucher engine in ``recon_tool_test.api.bank_recon`` and
-adds what the new screen needs: account cards, balance summary, one-click
-reconcile (including invoices), undo, auto-match with a review report,
-reconciliation statement, clearance summary, incorrectly cleared entries and a
-smart bank statement import.
+adds what the new screen needs: account cards, balance summary, open Payment /
+Journal Entries oldest first with Best Match suggestions, one-click reconcile
+with duplicate checks, undo, reconciliation statement and clearance checks.
+Nothing is reconciled automatically: every match is the user's click.
 """
 
-import csv
-import io
 import json
 import re
-from collections import Counter
-from datetime import date, datetime, timedelta
+from datetime import timedelta
+
+# used only by the bank statement import (commented out at the end of this file)
+# import csv
+# import io
+# from collections import Counter
+# from datetime import date, datetime
 
 import frappe
 from frappe import _
@@ -20,7 +23,6 @@ from frappe.utils import add_days, cint, cstr, flt, getdate, now_datetime
 
 from recon_tool_test.api import bank_recon as core
 
-AUTO_THRESHOLD = 86
 STATEMENT_BALANCE_KEY = "rtt_statement_balances::{0}"
 VOUCHER_DOCTYPES = ("Payment Entry", "Journal Entry")
 INVOICE_DOCTYPES = ("Sales Invoice", "Purchase Invoice")
@@ -143,7 +145,6 @@ def get_init_data(company=None):
 		"company": company,
 		"accounts": accounts,
 		"fiscal_years": fiscal_years,
-		"threshold": AUTO_THRESHOLD,
 		"modes": _modes_of_payment(),
 		"templates": _journal_templates(company),
 		"cost_center": _default_cost_center(company),
@@ -439,56 +440,6 @@ def get_transactions(
 	}
 
 
-def _is_confident(available, threshold):
-	if not available:
-		return False
-	top = available[0]
-	if cint(top.score) < threshold or flt(top.amount_difference) != 0:
-		return False
-	if len(available) > 1:
-		second = available[1]
-		# two equally good exact candidates -> ambiguous, a human must choose
-		if flt(second.amount_difference) == 0 and cint(second.score) >= cint(top.score) - 5:
-			return False
-	return True
-
-
-def _candidate_brief(row):
-	return {
-		"doctype": row.doctype,
-		"name": row.name,
-		"party": row.get("party"),
-		"party_name": row.get("party_name") or row.get("party"),
-		"posting_date": str(row.get("posting_date") or ""),
-		"amount": flt(row.amount),
-		"score": cint(row.score),
-		"comment": row.get("comment"),
-		"amount_difference": flt(row.amount_difference),
-		"is_invoice": row.doctype in INVOICE_DOCTYPES,
-	}
-
-
-@frappe.whitelist()
-def get_best_matches(names, threshold=None):
-	"""Top suggestion for each bank transaction (used to decorate the list)."""
-	core._check_perm("Bank Transaction")
-	threshold = cint(threshold) or AUTO_THRESHOLD
-	names = (core._as_json(names, []) or [])[:60]
-	out = {}
-	for name in names:
-		try:
-			suggestions = core.get_reconciliation_suggestions(bank_transaction=name, page_length=3).get("suggestions", [])
-		except Exception:
-			continue
-		if not suggestions:
-			continue
-		best = _candidate_brief(suggestions[0])
-		best["confident"] = _is_confident(suggestions, threshold)
-		best["alternatives"] = len(suggestions) - 1
-		out[name] = best
-	return out
-
-
 # ---------------------------------------------------------------------------
 # candidates for one transaction
 # ---------------------------------------------------------------------------
@@ -551,71 +502,151 @@ def detect_party(bank_transaction):
 	return best
 
 
-@frappe.whitelist()
-def get_match_candidates(bank_transaction, search="", page_length=30):
-	txn = _get_txn(bank_transaction)
-	result = core.get_reconciliation_suggestions(bank_transaction=bank_transaction, search=search, page_length=page_length)
-	rows = result.get("suggestions", [])
-	txn_text = " ".join(filter(None, [txn.description, txn.reference_number, txn.transaction_id])).upper()
+ENTRY_FILTERS = ("all", "same", "Payment Entry", "Journal Entry")
+
+
+def _open_vouchers_sql(ctx, is_in):
+	"""Payment / Journal Entries posted to this bank's GL account in the bank line's direction,
+	with what bank lines of this account have not used yet (``amount``)."""
+	sign = ">" if is_in else "<"
+	return f"""
+		SELECT v.doctype, v.name, v.posting_date,
+			ABS(v.gl_amount) - COALESCE(a.allocated, 0) AS amount,
+			ABS(v.gl_amount) AS voucher_amount,
+			COALESCE(a.allocated, 0) AS allocated,
+			COALESCE(pe.party_type, '') AS party_type,
+			COALESCE(pe.party, je.pay_to_recd_from, '') AS party,
+			COALESCE(pe.party_name, je.pay_to_recd_from, je.title, '') AS party_name,
+			COALESCE(pe.reference_no, je.cheque_no, '') AS reference,
+			COALESCE(pe.reference_date, je.cheque_date) AS reference_date,
+			COALESCE(pe.remarks, je.user_remark, '') AS remarks,
+			COALESCE(pe.payment_type, je.voucher_type, '') AS voucher_subtype
+		FROM (
+			SELECT gle.voucher_type AS doctype, gle.voucher_no AS name, MIN(gle.posting_date) AS posting_date,
+				SUM(gle.debit_in_account_currency - gle.credit_in_account_currency) AS gl_amount
+			FROM `tabGL Entry` gle
+			WHERE gle.account = %(account)s AND gle.company = %(company)s AND gle.is_cancelled = 0
+				AND gle.voucher_type IN ('Payment Entry', 'Journal Entry')
+			GROUP BY gle.voucher_type, gle.voucher_no
+			HAVING gl_amount {sign} 0
+		) v
+		LEFT JOIN `tabPayment Entry` pe ON v.doctype = 'Payment Entry' AND pe.name = v.name
+		LEFT JOIN `tabJournal Entry` je ON v.doctype = 'Journal Entry' AND je.name = v.name
+		LEFT JOIN (
+			SELECT btp.payment_document, btp.payment_entry, SUM(btp.allocated_amount) AS allocated
+			FROM `tabBank Transaction Payments` btp
+			JOIN `tabBank Transaction` bt ON bt.name = btp.parent AND bt.docstatus = 1 AND bt.bank_account = %(bank_account)s
+			WHERE btp.parenttype = 'Bank Transaction' AND btp.payment_document IN ('Payment Entry', 'Journal Entry')
+			GROUP BY btp.payment_document, btp.payment_entry
+		) a ON a.payment_document = v.doctype AND a.payment_entry = v.name
+		-- cleared by hand (Bank Clearance) without any bank line: already done in the books
+		WHERE (COALESCE(pe.clearance_date, je.clearance_date) IS NULL OR COALESCE(a.allocated, 0) > 0)
+	"""
+
+
+def _open_vouchers(ctx, is_in, names=None, search="", entry_type="all", amount=None, start=0, page_length=None, count=False):
+	"""Open entries for a bank line, oldest first. ``is_in``: money into the bank needs entries that debit it."""
+	values = {"account": ctx.account, "company": ctx.company, "bank_account": ctx.name}
+	where = ["x.amount > 0.005"]
+	if names:
+		where.append("x.name IN %(names)s")
+		values["names"] = tuple(names)
+	if entry_type in VOUCHER_DOCTYPES:
+		where.append("x.doctype = %(doctype)s")
+		values["doctype"] = entry_type
+	if amount is not None:
+		where.append("ABS(x.amount - %(amount)s) <= 0.005")
+		values["amount"] = flt(amount)
+	search = cstr(search).strip()
+	if search:
+		values["like"] = f"%{search}%"
+		parts = [f"x.{f} LIKE %(like)s" for f in ("name", "party", "party_name", "reference", "remarks")]
+		number = flt(search.replace(",", ""))
+		if number and re.fullmatch(r"[\d,]+(\.\d+)?", search):
+			values["number"] = number
+			parts += ["ABS(x.amount - %(number)s) <= 0.5", "ABS(x.voucher_amount - %(number)s) <= 0.5"]
+		where.append("(" + " OR ".join(parts) + ")")
+	base = f"FROM ({_open_vouchers_sql(ctx, is_in)}) x WHERE {' AND '.join(where)}"
+	if count:
+		return cint(frappe.db.sql(f"SELECT COUNT(*) {base}", values)[0][0])
+	limit = f"LIMIT {cint(start)}, {cint(page_length)}" if page_length else ""
+	return frappe.db.sql(f"SELECT x.* {base} ORDER BY x.posting_date ASC, x.name ASC {limit}", values, as_dict=True)
+
+
+def _describe_open(txn, rows):
+	"""Add the match hints shown on each entry: same amount, reference, party, days apart, score."""
+	txn_text = " ".join(filter(None, [txn.description, txn.reference_number, txn.transaction_id, txn.bank_party_name])).upper()
 	txn_refs = core._extract_refs(txn_text)
-
-	pe_names = [r.name for r in rows if r.doctype == "Payment Entry"]
-	je_names = [r.name for r in rows if r.doctype == "Journal Entry"]
-	pe_meta = {}
-	if pe_names:
-		for r in frappe.get_all(
-			"Payment Entry",
-			filters={"name": ["in", pe_names]},
-			fields=["name", "reference_date", "reference_no", "party_type", "payment_type"],
-		):
-			pe_meta[r.name] = r
-	je_meta = {}
-	if je_names:
-		for r in frappe.get_all("Journal Entry", filters={"name": ["in", je_names]}, fields=["name", "cheque_date", "cheque_no", "voucher_type"]):
-			je_meta[r.name] = r
-	invoice_meta = {}
-	for doctype in INVOICE_DOCTYPES:
-		names = [r.name for r in rows if r.doctype == doctype]
-		if names:
-			bill_field = "bill_no" if doctype == "Purchase Invoice" else "po_no"
-			for r in frappe.get_all(doctype, filters={"name": ["in", names]}, fields=["name", "due_date", f"{bill_field} as bill_no"]):
-				invoice_meta[(doctype, r.name)] = r
-
-	candidates = []
+	txn_words = set(re.findall(r"[A-Z]{3,}", txn_text)) - NARRATION_STOPWORDS
+	left = flt(txn.unallocated_amount)
+	out = []
 	for row in rows:
-		brief = _candidate_brief(row)
-		invoice = invoice_meta.get((row.doctype, row.name))
-		if invoice:
-			brief["due_date"] = str(invoice.due_date) if invoice.due_date else None
-			brief["bill_no"] = invoice.bill_no
-		meta = pe_meta.get(row.name) or je_meta.get(row.name) or {}
-		reference = row.get("reference") or meta.get("reference_no") or meta.get("cheque_no")
-		reference_date = meta.get("reference_date") or meta.get("cheque_date")
-		ref_upper = cstr(reference).upper().strip()
+		ref = cstr(row.reference).upper().strip()
 		ref_match = bool(
-			ref_upper
-			and len(ref_upper) >= 4
-			and (ref_upper in txn_text or core._extract_refs(ref_upper) & txn_refs or (row.name.upper() in txn_text))
+			(ref and len(ref) >= 4 and (ref in txn_text or core._extract_refs(ref) & txn_refs)) or row.name.upper() in txn_text
 		)
-		brief.update(
+		party_words = set(re.findall(r"[A-Z]{3,}", cstr(row.party_name or row.party).upper())) - NARRATION_STOPWORDS
+		party_match = bool(party_words & txn_words)
+		gap = abs((getdate(row.posting_date) - getdate(txn.date)).days) if row.posting_date and txn.date else None
+		amount_match = abs(flt(row.amount) - left) <= 0.005
+		score = (50 if amount_match else 0) + (30 if ref_match else 0) + (15 if party_match else 0)
+		if gap is not None:
+			score += 10 if gap == 0 else 7 if gap <= 3 else 4 if gap <= 10 else 1 if gap <= 30 else 0
+		out.append(
 			{
-				"reference": reference,
-				"reference_date": str(reference_date) if reference_date else None,
-				"party_type": meta.get("party_type") or ("Customer" if row.doctype == "Sales Invoice" else "Supplier" if row.doctype == "Purchase Invoice" else None),
-				"voucher_subtype": meta.get("payment_type") or meta.get("voucher_type"),
-				"amount_match": flt(row.amount_difference) == 0,
-				"date_match": str(row.get("posting_date") or "") == str(txn.date),
-				"reference_date_match": bool(reference_date) and str(reference_date) == str(txn.date),
+				"doctype": row.doctype,
+				"name": row.name,
+				"posting_date": str(row.posting_date or ""),
+				"amount": flt(row.amount),
+				"voucher_amount": flt(row.voucher_amount),
+				"allocated": flt(row.allocated),
+				"party_type": row.party_type or None,
+				"party": row.party or None,
+				"party_name": row.party_name or row.party or None,
+				"reference": row.reference or None,
+				"reference_date": str(row.reference_date) if row.reference_date else None,
+				"remarks": row.remarks or None,
+				"voucher_subtype": row.voucher_subtype or None,
+				"amount_match": amount_match,
 				"reference_match": ref_match,
+				"party_match": party_match,
+				"date_match": gap == 0,
+				"date_gap": gap,
+				"score": score,
 			}
 		)
-		candidates.append(brief)
+	return out
+
+
+@frappe.whitelist()
+def get_match_candidates(bank_transaction, search="", entry_type="all", start=0, page_length=50):
+	"""Right pane: Best Match suggestions (same amount, ranked by reference / party / date) and every
+	open Payment / Journal Entry of this bank account in the line's direction, oldest first.
+	Nothing is reconciled here: the user picks."""
+	txn = _get_txn(bank_transaction)
+	ctx = core._bank_account_context(txn.bank_account)
+	is_in = flt(txn.deposit) > flt(txn.withdrawal)
+	entry_type = entry_type if entry_type in ENTRY_FILTERS else "all"
+	start, page_length = cint(start), min(cint(page_length) or 50, 200)
+	left = flt(txn.unallocated_amount)
+
+	best = []
+	if start == 0 and left > 0.005:
+		same = _describe_open(txn, _open_vouchers(ctx, is_in, amount=left, page_length=100))
+		same.sort(key=lambda r: (-r["score"], r["date_gap"] if r["date_gap"] is not None else 99999, r["posting_date"]))
+		best = same[:3]
+
+	amount = left if entry_type == "same" else None
+	rows = _open_vouchers(ctx, is_in, search=search, entry_type=entry_type, amount=amount, start=start, page_length=page_length + 1)
+	has_more = len(rows) > page_length
+	entries = _describe_open(txn, rows[:page_length])
+	total = _open_vouchers(ctx, is_in, search=search, entry_type=entry_type, amount=amount, count=True) if start == 0 else None
 
 	# the same amount in/out of another own account within 3 days -> likely the other side of a transfer
 	transfer_pair = None
-	if flt(txn.unallocated_amount) > 0:
+	if left > 0:
 		try:
-			pair = core._find_internal_transfer_pair(core._bank_account_context(txn.bank_account), frappe._dict(txn.as_dict()))
+			pair = core._find_internal_transfer_pair(ctx, frappe._dict(txn.as_dict()))
 			if pair:
 				transfer_pair = {"name": pair.name, "bank_account": pair.bank_account, "date": str(pair.date)}
 		except Exception:
@@ -623,9 +654,12 @@ def get_match_candidates(bank_transaction, search="", page_length=30):
 
 	return {
 		"transaction": _txn_summary(txn.as_dict()),
-		"candidates": candidates,
-		"total": result.get("total", len(candidates)),
-		"confident": _is_confident(rows, AUTO_THRESHOLD),
+		"best": best,
+		"entries": entries,
+		"total": total,
+		"start": start,
+		"page_length": page_length,
+		"has_more": has_more,
 		"transfer_pair": transfer_pair,
 		"detected": core._detect_actions(txn.as_dict()),
 		"linked": [
@@ -633,6 +667,33 @@ def get_match_candidates(bank_transaction, search="", page_length=30):
 			for p in txn.payment_entries
 		],
 	}
+
+
+def _check_open(txn, vouchers):
+	"""Stop a voucher that another bank line already used, that runs the other way, or that is not
+	on this bank account. (ERPNext silently drops an already used voucher, leaving nothing matched.)"""
+	ctx = core._bank_account_context(txn.bank_account)
+	is_in = flt(txn.deposit) > flt(txn.withdrawal)
+	linked = {(r.payment_document, r.payment_entry) for r in txn.payment_entries}
+	todo = [(v.get("doctype"), v.get("name")) for v in vouchers if (v.get("doctype"), v.get("name")) not in linked]
+	if not todo:
+		frappe.throw(_("These entries are already linked to this bank line"))
+	open_keys = {(r.doctype, r.name) for r in _open_vouchers(ctx, is_in, names=[n for _d, n in todo])}
+	for doctype, name in todo:
+		if (doctype, name) in open_keys:
+			continue
+		used = frappe.get_all(
+			"Bank Transaction Payments",
+			filters={"payment_document": doctype, "payment_entry": name, "parenttype": "Bank Transaction", "docstatus": 1},
+			pluck="parent",
+		)
+		if used:
+			frappe.throw(_("{0} {1} is already reconciled with bank line {2}").format(_(doctype), name, ", ".join(sorted(set(used)))))
+		frappe.throw(
+			_("{0} {1} cannot be matched with this bank line: it is not a {2} entry on {3}, or it was already cleared").format(
+				_(doctype), name, _("money in") if is_in else _("money out"), ctx.account
+			)
+		)
 
 
 @frappe.whitelist()
@@ -820,6 +881,10 @@ def reconcile(bank_transaction, vouchers):
 	txn.check_permission("write")
 	invoices = [v for v in vouchers if (v.get("doctype") in INVOICE_DOCTYPES)]
 	others = [v for v in vouchers if v.get("doctype") not in INVOICE_DOCTYPES]
+	if flt(txn.unallocated_amount) <= 0.005:
+		frappe.throw(_("Bank line {0} is already fully reconciled").format(txn.name))
+	if others:
+		_check_open(txn, others)
 	created = []
 	if invoices:
 		name = _payment_against_invoices(txn, invoices)
@@ -849,115 +914,6 @@ def unreconcile(bank_transaction, cancel_vouchers=None):
 			cancelled.append(name)
 	frappe.db.commit()
 	return {"status": "ok", "bank_transaction": txn.name, "cancelled": cancelled}
-
-
-@frappe.whitelist()
-def auto_match(bank_account, from_date, to_date, names=None, threshold=None, include_transfers=1, invoice_payments=0):
-	"""One-click reconcile: link every line that has one clear, exact match.
-
-	With invoice_payments=1 a line whose only sure match is an open invoice (exact
-	outstanding amount) gets a submitted Payment Entry against that invoice.
-
-	Returns a report: matched lines, lines needing review (with top suggestions)
-	and lines with no candidate at all (with the suggested action)."""
-	core._check_perm("Bank Transaction", "write")
-	threshold = cint(threshold) or AUTO_THRESHOLD
-	names = core._as_json(names, None)
-	values = {"bank_account": bank_account, "from_date": from_date, "to_date": to_date}
-	where = [
-		"docstatus = 1",
-		"bank_account = %(bank_account)s",
-		"date BETWEEN %(from_date)s AND %(to_date)s",
-		"(ABS(IFNULL(withdrawal, 0) - IFNULL(deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = `tabBank Transaction`.name AND btp_.parenttype = 'Bank Transaction')) > 0.005",
-	]
-	if names:
-		values["names"] = names
-		where.append("name IN %(names)s")
-	txns = frappe.db.sql(
-		f"""
-		SELECT name, date, description, reference_number, transaction_id, transaction_type, bank_party_name,
-			deposit, withdrawal, bank_account, (ABS(IFNULL(withdrawal, 0) - IFNULL(deposit, 0)) - (SELECT COALESCE(SUM(btp_.allocated_amount), 0) FROM `tabBank Transaction Payments` btp_ WHERE btp_.parent = `tabBank Transaction`.name AND btp_.parenttype = 'Bank Transaction')) AS unallocated_amount
-		FROM `tabBank Transaction` WHERE {" AND ".join(where)}
-		ORDER BY date ASC LIMIT 500
-		""",
-		values,
-		as_dict=True,
-	)
-
-	transfers = {"matched_count": 0, "matched": []}
-	if cint(include_transfers):
-		try:
-			transfers = core.auto_reconcile_internal_transfer(bank_account, from_date, to_date)
-		except Exception:
-			frappe.log_error(frappe.get_traceback(), "Recon Tool Test Auto Transfers")
-	transfer_done = {m["bank_transaction"] for m in transfers.get("matched", [])}
-
-	matched, review, no_match, errors = [], [], [], []
-	used = set()
-	for txn in txns:
-		if txn.name in transfer_done:
-			matched.append({**_txn_summary(txn), "voucher": {"doctype": "Payment Entry", "name": next(m["payment_entry"] for m in transfers["matched"] if m["bank_transaction"] == txn.name), "comment": _("internal transfer")}})
-			continue
-		try:
-			suggestions = core.get_reconciliation_suggestions(bank_transaction=txn.name, page_length=5).get("suggestions", [])
-		except Exception as exc:
-			errors.append({**_txn_summary(txn), "error": str(exc)})
-			continue
-		available = [s for s in suggestions if core._candidate_key(s) not in used and s.doctype in VOUCHER_DOCTYPES + INVOICE_DOCTYPES + ("Expense Claim",)]
-		best = available[0] if available else None
-		confident = bool(best) and _is_confident(available, threshold)
-		if confident and best.doctype in VOUCHER_DOCTYPES:
-			frappe.db.savepoint("rtt_auto_match")
-			try:
-				core.reconcile_transaction(txn.name, [{"doctype": best.doctype, "name": best.name}])
-				used.add(core._candidate_key(best))
-				matched.append({**_txn_summary(txn), "voucher": _candidate_brief(best)})
-			except Exception as exc:
-				frappe.db.rollback(save_point="rtt_auto_match")
-				errors.append({**_txn_summary(txn), "error": str(exc)})
-		elif confident and cint(invoice_payments) and best.doctype in INVOICE_DOCTYPES:
-			# opt-in (Settings): pay the invoice and reconcile in one go; otherwise invoices go to review
-			frappe.db.savepoint("rtt_auto_match")
-			try:
-				payment = _payment_against_invoices(txn, [{"doctype": best.doctype, "name": best.name}])
-				core.reconcile_transaction(txn.name, [{"doctype": "Payment Entry", "name": payment}])
-				used.add(core._candidate_key(best))
-				matched.append(
-					{
-						**_txn_summary(txn),
-						"voucher": {
-							"doctype": "Payment Entry",
-							"name": payment,
-							"created": 1,
-							"invoice_doctype": best.doctype,
-							"invoice": best.name,
-							"party_name": best.get("party_name") or best.get("party"),
-						},
-					}
-				)
-			except Exception as exc:
-				frappe.db.rollback(save_point="rtt_auto_match")
-				errors.append({**_txn_summary(txn), "error": str(exc)})
-		elif available:
-			review.append({**_txn_summary(txn), "suggestions": [_candidate_brief(s) for s in available[:3]]})
-		else:
-			no_match.append({**_txn_summary(txn), "detected": core._detect_actions(txn)[0]})
-
-	frappe.db.commit()
-	return {
-		"matched_count": len(matched),
-		"matched": matched,
-		"review": review,
-		"no_match": no_match,
-		"errors": errors,
-		"threshold": threshold,
-		"processed": len(txns),
-	}
-
-
-# ---------------------------------------------------------------------------
-# create & reconcile (dialogs)
-# ---------------------------------------------------------------------------
 
 
 @frappe.whitelist()
@@ -1330,427 +1286,430 @@ def reset_clearance(vouchers):
 
 
 # ---------------------------------------------------------------------------
-# bank statement import
+# bank statement import: switched off for now (bank lines come in through ERPNext's
+# own Bank Statement Import). Kept commented so it can be restored later; it also
+# needs the commented imports at the top of this file.
 # ---------------------------------------------------------------------------
 
-COLUMN_KEYWORDS = {
-	"date": ("txn date", "transaction date", "tran date", "trans date", "posting date", "date", "value date", "value dt"),
-	"description": ("narration", "description", "particulars", "transaction details", "transaction remarks", "remarks", "details", "transaction particulars"),
-	"reference": ("chq./ref.no.", "chq / ref no", "chq/ref no", "ref no./cheque no.", "cheque no", "chq no", "chq.no", "ref no", "reference", "utr", "instrument", "ref"),
-	"withdrawal": ("withdrawal amt", "withdrawal amount", "withdrawals", "withdrawal", "debit amount", "debit amt", "debit", "dr amount", "paid out", "dr"),
-	"deposit": ("deposit amt", "deposit amount", "deposits", "deposit", "credit amount", "credit amt", "credit", "cr amount", "paid in", "cr"),
-	"amount": ("transaction amount", "amount", "amt"),
-	"type": ("dr/cr", "cr/dr", "dr / cr", "type", "debit/credit", "txn type"),
-	"balance": ("closing balance", "running balance", "available balance", "balance"),
-}
-
-
-def _norm_header(value):
-	return re.sub(r"\s+", " ", cstr(value).strip().lower().replace("\n", " "))
-
-
-def _match_column(header, key):
-	h = _norm_header(header)
-	if not h:
-		return 0
-	if key in ("withdrawal", "deposit") and re.search(r"\bdr\b", h) and re.search(r"\bcr\b", h):
-		return 0
-	best = 0
-	for idx, kw in enumerate(COLUMN_KEYWORDS[key]):
-		if h == kw:
-			best = max(best, 100 - idx)
-		elif len(kw) > 3 and kw in h:
-			best = max(best, 60 - idx)
-		elif len(kw) <= 3 and re.search(rf"(^|[^a-z]){re.escape(kw)}([^a-z]|$)", h):
-			best = max(best, 40 - idx)
-	return best
-
-
-def _detect_mapping(header):
-	mapping = {}
-	taken = set()
-	for key in ("date", "type", "withdrawal", "deposit", "balance", "description", "reference", "amount"):
-		scores = [(_match_column(h, key), i) for i, h in enumerate(header) if i not in taken]
-		scores = [s for s in scores if s[0] > 0]
-		if scores:
-			score, idx = max(scores)
-			# "value date" only if no better date column
-			mapping[key] = idx
-			taken.add(idx)
-	if "withdrawal" in mapping and "deposit" in mapping:
-		mapping.pop("amount", None)
-		mapping.pop("type", None)
-	return mapping
-
-
-def _read_table(file_url):
-	file_doc = frappe.get_doc("File", {"file_url": file_url})
-	file_doc.check_permission("read")
-	content = file_doc.get_content()
-	name = (file_doc.file_name or file_url).lower()
-	if name.endswith(".xlsx"):
-		from openpyxl import load_workbook
-
-		wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
-		ws = wb.active
-		return [list(r) for r in ws.iter_rows(values_only=True)]
-	if name.endswith(".xls"):
-		import xlrd
-
-		book = xlrd.open_workbook(file_contents=content)
-		sheet = book.sheet_by_index(0)
-		rows = []
-		for r in range(sheet.nrows):
-			row = []
-			for c in range(sheet.ncols):
-				cell = sheet.cell(r, c)
-				if cell.ctype == xlrd.XL_CELL_DATE:
-					row.append(xlrd.xldate.xldate_as_datetime(cell.value, book.datemode))
-				else:
-					row.append(cell.value)
-			rows.append(row)
-		return rows
-	if name.endswith(".csv") or name.endswith(".txt"):
-		if isinstance(content, bytes):
-			for enc in ("utf-8-sig", "cp1252", "latin-1"):
-				try:
-					content = content.decode(enc)
-					break
-				except UnicodeDecodeError:
-					continue
-		try:
-			dialect = csv.Sniffer().sniff(content[:4096], delimiters=",;\t|")
-		except csv.Error:
-			dialect = csv.excel
-		return [row for row in csv.reader(io.StringIO(content), dialect)]
-	frappe.throw(_("Please upload the statement as CSV, XLSX or XLS. (PDF statements: download the Excel/CSV version from your net banking.)"))
-
-
-def _find_header(rows):
-	best = (0, None, None)
-	for idx, row in enumerate(rows[:60]):
-		header = [cstr(c) for c in row]
-		mapping = _detect_mapping(header)
-		has_amount = ("withdrawal" in mapping and "deposit" in mapping) or "amount" in mapping
-		score = ("date" in mapping) * 3 + has_amount * 3 + ("description" in mapping) * 2 + ("balance" in mapping) + ("reference" in mapping)
-		if "date" in mapping and has_amount and score > best[0]:
-			best = (score, idx, mapping)
-	if best[1] is None:
-		frappe.throw(_("Could not find the header row (Date / Narration / Withdrawal / Deposit) in this file."))
-	return best[1], best[2]
-
-
-MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
-
-
-def _date_order(values):
-	"""Decide day-first vs month-first from all date strings in the column."""
-	day_first, month_first = 0, 0
-	for v in values:
-		if isinstance(v, (datetime, date)):
-			continue
-		m = re.match(r"^\s*(\d{1,2})[/\-. ](\d{1,2})[/\-. ](\d{2,4})", cstr(v))
-		if m:
-			a, b = int(m.group(1)), int(m.group(2))
-			if a > 12:
-				day_first += 1
-			elif b > 12:
-				month_first += 1
-	if month_first > day_first:
-		return "mdy"
-	if day_first:
-		return "dmy"
-	fmt = (frappe.db.get_default("date_format") or "dd-mm-yyyy").lower()
-	return "mdy" if fmt.startswith("mm") else "dmy"
-
-
-def _parse_date(value, order="dmy"):
-	if value in (None, ""):
-		return None
-	if isinstance(value, datetime):
-		return value.date()
-	if isinstance(value, date):
-		return value
-	if isinstance(value, (int, float)) and 20000 < value < 80000:
-		return (datetime(1899, 12, 30) + timedelta(days=float(value))).date()
-	text = cstr(value).strip()
-	m = re.match(r"^(\d{4})[/\-.](\d{1,2})[/\-.](\d{1,2})", text)
-	if m:
-		return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-	m = re.match(r"^(\d{1,2})[/\-. ](\d{1,2})[/\-. ](\d{2,4})", text)
-	if m:
-		a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
-		y = y + 2000 if y < 100 else y
-		d, mth = (a, b) if order == "dmy" else (b, a)
-		try:
-			return date(y, mth, d)
-		except ValueError:
-			return None
-	m = re.match(r"^(\d{1,2})[\s\-/.]*([A-Za-z]{3})[A-Za-z]*[\s\-/.,]*(\d{2,4})", text)
-	if m and m.group(2).lower() in MONTHS:
-		y = int(m.group(3))
-		y = y + 2000 if y < 100 else y
-		try:
-			return date(y, MONTHS[m.group(2).lower()], int(m.group(1)))
-		except ValueError:
-			return None
-	m = re.match(r"^([A-Za-z]{3})[A-Za-z]*[\s\-/.]+(\d{1,2})[,\s\-/.]+(\d{2,4})", text)
-	if m and m.group(1).lower() in MONTHS:
-		y = int(m.group(3))
-		y = y + 2000 if y < 100 else y
-		try:
-			return date(y, MONTHS[m.group(1).lower()], int(m.group(2)))
-		except ValueError:
-			return None
-	return None
-
-
-def _parse_amount(value):
-	"""Returns (amount, hint) where hint is 'cr'/'dr'/None from suffixes."""
-	if value in (None, ""):
-		return 0.0, None
-	if isinstance(value, (int, float)):
-		return float(value), None
-	text = cstr(value).strip()
-	hint = None
-	if re.search(r"\bcr\.?$", text, re.I):
-		hint = "cr"
-	elif re.search(r"\bdr\.?$", text, re.I):
-		hint = "dr"
-	negative = text.startswith("(") and text.endswith(")") or text.startswith("-") or text.endswith("-")
-	digits = re.sub(r"[^0-9.]", "", text)
-	if not digits or digits == ".":
-		return 0.0, hint
-	try:
-		amount = float(digits)
-	except ValueError:
-		return 0.0, hint
-	return (-amount if negative else amount), hint
-
-
-def _parse_statement(rows, header_idx, mapping):
-	body = rows[header_idx + 1 :]
-	order = _date_order([r[mapping["date"]] for r in body if len(r) > mapping["date"]])
-
-	def cell(row, key):
-		idx = mapping.get(key)
-		if idx is None or idx >= len(row):
-			return None
-		return row[idx]
-
-	parsed, skipped = [], 0
-	for row in body:
-		if not row or all(c in (None, "") for c in row):
-			continue
-		txn_date = _parse_date(cell(row, "date"), order)
-		if not txn_date:
-			skipped += 1
-			continue
-		deposit = withdrawal = 0.0
-		if "withdrawal" in mapping or "deposit" in mapping:
-			w, _w = _parse_amount(cell(row, "withdrawal"))
-			d, _d = _parse_amount(cell(row, "deposit"))
-			withdrawal, deposit = abs(w), abs(d)
-		else:
-			amount, hint = _parse_amount(cell(row, "amount"))
-			type_text = re.sub(r"[^a-z]", "", cstr(cell(row, "type")).lower())
-			if type_text in ("cr", "c", "credit", "dep", "deposit") or hint == "cr":
-				deposit = abs(amount)
-			elif type_text in ("dr", "d", "debit", "wd", "wdl", "withdrawal") or hint == "dr":
-				withdrawal = abs(amount)
-			elif amount < 0:
-				withdrawal = abs(amount)
-			else:
-				deposit = amount
-		if not deposit and not withdrawal:
-			skipped += 1
-			continue
-		balance_raw = cell(row, "balance")
-		balance = None
-		if balance_raw not in (None, ""):
-			b, b_hint = _parse_amount(balance_raw)
-			balance = -abs(b) if b_hint == "dr" else b
-		reference = cstr(cell(row, "reference")).strip()
-		if reference.endswith(".0") and reference[:-2].isdigit():
-			reference = reference[:-2]
-		parsed.append(
-			{
-				"date": str(txn_date),
-				"description": re.sub(r"\s+", " ", cstr(cell(row, "description")).strip())[:1000],
-				"reference_number": reference[:140] or None,
-				"deposit": flt(deposit, 2),
-				"withdrawal": flt(withdrawal, 2),
-				"balance": flt(balance, 2) if balance is not None else None,
-			}
-		)
-	return parsed, skipped
-
-
-def _dup_key(bank_account, row):
-	return (
-		str(row["date"]),
-		flt(row["deposit"], 2),
-		flt(row["withdrawal"], 2),
-		cstr(row.get("reference_number")).strip().upper() or re.sub(r"\W+", "", cstr(row.get("description")).upper())[:60],
-	)
-
-
-def _mark_duplicates(bank_account, parsed):
-	if not parsed:
-		return
-	dates = [r["date"] for r in parsed]
-	existing = frappe.db.sql(
-		"""
-		SELECT date, deposit, withdrawal, reference_number, description
-		FROM `tabBank Transaction`
-		WHERE bank_account = %s AND docstatus < 2 AND date BETWEEN %s AND %s
-		""",
-		(bank_account, min(dates), max(dates)),
-		as_dict=True,
-	)
-	db_counts = Counter(_dup_key(bank_account, {**r, "date": str(r.date)}) for r in existing)
-	seen = Counter()
-	for row in parsed:
-		key = _dup_key(bank_account, row)
-		seen[key] += 1
-		row["duplicate"] = seen[key] <= db_counts.get(key, 0)
-
-
-def _statement_payload(file_url, bank_account, mapping=None):
-	core._bank_account_context(bank_account)
-	rows = _read_table(file_url)
-	header_idx, detected = _find_header(rows)
-	if mapping:
-		mapping = {k: cint(v) for k, v in (core._as_json(mapping, {}) or {}).items() if v not in (None, "", -1, "-1")}
-	else:
-		mapping = detected
-	parsed, skipped = _parse_statement(rows, header_idx, mapping)
-	_mark_duplicates(bank_account, parsed)
-	header = [cstr(c) for c in rows[header_idx]]
-	return header, mapping, parsed, skipped
-
-
-@frappe.whitelist()
-def preview_statement(file_url, bank_account, mapping=None):
-	core._check_perm("Bank Transaction", "create")
-	header, mapping, parsed, skipped = _statement_payload(file_url, bank_account, mapping)
-	new_rows = [r for r in parsed if not r["duplicate"]]
-	with_balance = [r for r in parsed if r["balance"] is not None]
-	return {
-		"header": header,
-		"mapping": mapping,
-		"rows": parsed[:300],
-		"total": len(parsed),
-		"new": len(new_rows),
-		"duplicates": len(parsed) - len(new_rows),
-		"skipped": skipped,
-		"from_date": min((r["date"] for r in parsed), default=None),
-		"to_date": max((r["date"] for r in parsed), default=None),
-		"total_in": sum(r["deposit"] for r in new_rows),
-		"total_out": sum(r["withdrawal"] for r in new_rows),
-		"closing_balance": with_balance[-1]["balance"] if with_balance else None,
-	}
-
-
-@frappe.whitelist()
-def import_statement(file_url, bank_account, mapping=None, auto_reconcile=1, threshold=None, include_transfers=1, invoice_payments=0):
-	core._check_perm("Bank Transaction", "create")
-	ctx = core._bank_account_context(bank_account)
-	header, mapping, parsed, skipped = _statement_payload(file_url, bank_account, mapping)
-	if len(parsed) > 3000:
-		frappe.throw(_("Please import at most 3000 lines at a time (split the statement by month)."))
-	currency = _currency_of(ctx.account)
-	created, errors = [], []
-	for idx, row in enumerate(parsed, 1):
-		if row["duplicate"]:
-			continue
-		try:
-			doc = frappe.new_doc("Bank Transaction")
-			doc.bank_account = bank_account
-			doc.company = ctx.company
-			doc.date = row["date"]
-			doc.deposit = row["deposit"]
-			doc.withdrawal = row["withdrawal"]
-			doc.description = row["description"]
-			doc.reference_number = row["reference_number"]
-			if currency and doc.meta.has_field("currency"):
-				doc.currency = currency
-			doc.insert()
-			doc.submit()
-			created.append(doc.name)
-		except Exception as exc:
-			errors.append({"row": idx, "error": str(exc)})
-
-	# remember the bank's end-of-day balances -> statement closing balance on any date
-	balances = _statement_balances(bank_account)
-	for row in parsed:
-		if row["balance"] is not None:
-			balances[row["date"]] = row["balance"]
-	if any(r["balance"] is not None for r in parsed):
-		_save_statement_balances(bank_account, balances)
-
-	from_date = min((r["date"] for r in parsed), default=None)
-	to_date = max((r["date"] for r in parsed), default=None)
-	file_name = frappe.db.get_value("File", {"file_url": file_url}, "file_name")
-	frappe.get_doc(
-		{
-			"doctype": "Comment",
-			"comment_type": "Info",
-			"reference_doctype": "Bank Account",
-			"reference_name": bank_account,
-			"content": json.dumps(
-				{
-					"rtt_import": 1,
-					"file_url": file_url,
-					"file_name": file_name,
-					"created": len(created),
-					"duplicates": sum(1 for r in parsed if r["duplicate"]),
-					"errors": len(errors),
-					"from_date": from_date,
-					"to_date": to_date,
-				}
-			),
-		}
-	).insert(ignore_permissions=True)
-	frappe.db.commit()
-
-	auto = None
-	if cint(auto_reconcile) and created and from_date:
-		auto = auto_match(
-			bank_account,
-			from_date,
-			to_date,
-			names=created,
-			threshold=threshold,
-			include_transfers=include_transfers,
-			invoice_payments=invoice_payments,
-		)
-	return {
-		"created": len(created),
-		"duplicates": sum(1 for r in parsed if r["duplicate"]),
-		"skipped": skipped,
-		"errors": errors[:50],
-		"from_date": from_date,
-		"to_date": to_date,
-		"auto": auto,
-	}
-
-
-@frappe.whitelist()
-def get_previous_imports(bank_account):
-	core._check_perm("Bank Account")
-	out = []
-	for c in frappe.get_all(
-		"Comment",
-		filters={"reference_doctype": "Bank Account", "reference_name": bank_account, "comment_type": "Info", "content": ["like", '%"rtt_import"%']},
-		fields=["content", "creation", "owner"],
-		order_by="creation desc",
-		limit_page_length=20,
-	):
-		try:
-			data = json.loads(c.content)
-		except Exception:
-			continue
-		data.update({"on": str(c.creation), "by": frappe.utils.get_fullname(c.owner)})
-		out.append(data)
-	return out
+#
+# COLUMN_KEYWORDS = {
+# 	"date": ("txn date", "transaction date", "tran date", "trans date", "posting date", "date", "value date", "value dt"),
+# 	"description": ("narration", "description", "particulars", "transaction details", "transaction remarks", "remarks", "details", "transaction particulars"),
+# 	"reference": ("chq./ref.no.", "chq / ref no", "chq/ref no", "ref no./cheque no.", "cheque no", "chq no", "chq.no", "ref no", "reference", "utr", "instrument", "ref"),
+# 	"withdrawal": ("withdrawal amt", "withdrawal amount", "withdrawals", "withdrawal", "debit amount", "debit amt", "debit", "dr amount", "paid out", "dr"),
+# 	"deposit": ("deposit amt", "deposit amount", "deposits", "deposit", "credit amount", "credit amt", "credit", "cr amount", "paid in", "cr"),
+# 	"amount": ("transaction amount", "amount", "amt"),
+# 	"type": ("dr/cr", "cr/dr", "dr / cr", "type", "debit/credit", "txn type"),
+# 	"balance": ("closing balance", "running balance", "available balance", "balance"),
+# }
+#
+#
+# def _norm_header(value):
+# 	return re.sub(r"\s+", " ", cstr(value).strip().lower().replace("\n", " "))
+#
+#
+# def _match_column(header, key):
+# 	h = _norm_header(header)
+# 	if not h:
+# 		return 0
+# 	if key in ("withdrawal", "deposit") and re.search(r"\bdr\b", h) and re.search(r"\bcr\b", h):
+# 		return 0
+# 	best = 0
+# 	for idx, kw in enumerate(COLUMN_KEYWORDS[key]):
+# 		if h == kw:
+# 			best = max(best, 100 - idx)
+# 		elif len(kw) > 3 and kw in h:
+# 			best = max(best, 60 - idx)
+# 		elif len(kw) <= 3 and re.search(rf"(^|[^a-z]){re.escape(kw)}([^a-z]|$)", h):
+# 			best = max(best, 40 - idx)
+# 	return best
+#
+#
+# def _detect_mapping(header):
+# 	mapping = {}
+# 	taken = set()
+# 	for key in ("date", "type", "withdrawal", "deposit", "balance", "description", "reference", "amount"):
+# 		scores = [(_match_column(h, key), i) for i, h in enumerate(header) if i not in taken]
+# 		scores = [s for s in scores if s[0] > 0]
+# 		if scores:
+# 			score, idx = max(scores)
+# 			# "value date" only if no better date column
+# 			mapping[key] = idx
+# 			taken.add(idx)
+# 	if "withdrawal" in mapping and "deposit" in mapping:
+# 		mapping.pop("amount", None)
+# 		mapping.pop("type", None)
+# 	return mapping
+#
+#
+# def _read_table(file_url):
+# 	file_doc = frappe.get_doc("File", {"file_url": file_url})
+# 	file_doc.check_permission("read")
+# 	content = file_doc.get_content()
+# 	name = (file_doc.file_name or file_url).lower()
+# 	if name.endswith(".xlsx"):
+# 		from openpyxl import load_workbook
+#
+# 		wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+# 		ws = wb.active
+# 		return [list(r) for r in ws.iter_rows(values_only=True)]
+# 	if name.endswith(".xls"):
+# 		import xlrd
+#
+# 		book = xlrd.open_workbook(file_contents=content)
+# 		sheet = book.sheet_by_index(0)
+# 		rows = []
+# 		for r in range(sheet.nrows):
+# 			row = []
+# 			for c in range(sheet.ncols):
+# 				cell = sheet.cell(r, c)
+# 				if cell.ctype == xlrd.XL_CELL_DATE:
+# 					row.append(xlrd.xldate.xldate_as_datetime(cell.value, book.datemode))
+# 				else:
+# 					row.append(cell.value)
+# 			rows.append(row)
+# 		return rows
+# 	if name.endswith(".csv") or name.endswith(".txt"):
+# 		if isinstance(content, bytes):
+# 			for enc in ("utf-8-sig", "cp1252", "latin-1"):
+# 				try:
+# 					content = content.decode(enc)
+# 					break
+# 				except UnicodeDecodeError:
+# 					continue
+# 		try:
+# 			dialect = csv.Sniffer().sniff(content[:4096], delimiters=",;\t|")
+# 		except csv.Error:
+# 			dialect = csv.excel
+# 		return [row for row in csv.reader(io.StringIO(content), dialect)]
+# 	frappe.throw(_("Please upload the statement as CSV, XLSX or XLS. (PDF statements: download the Excel/CSV version from your net banking.)"))
+#
+#
+# def _find_header(rows):
+# 	best = (0, None, None)
+# 	for idx, row in enumerate(rows[:60]):
+# 		header = [cstr(c) for c in row]
+# 		mapping = _detect_mapping(header)
+# 		has_amount = ("withdrawal" in mapping and "deposit" in mapping) or "amount" in mapping
+# 		score = ("date" in mapping) * 3 + has_amount * 3 + ("description" in mapping) * 2 + ("balance" in mapping) + ("reference" in mapping)
+# 		if "date" in mapping and has_amount and score > best[0]:
+# 			best = (score, idx, mapping)
+# 	if best[1] is None:
+# 		frappe.throw(_("Could not find the header row (Date / Narration / Withdrawal / Deposit) in this file."))
+# 	return best[1], best[2]
+#
+#
+# MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+#
+#
+# def _date_order(values):
+# 	"""Decide day-first vs month-first from all date strings in the column."""
+# 	day_first, month_first = 0, 0
+# 	for v in values:
+# 		if isinstance(v, (datetime, date)):
+# 			continue
+# 		m = re.match(r"^\s*(\d{1,2})[/\-. ](\d{1,2})[/\-. ](\d{2,4})", cstr(v))
+# 		if m:
+# 			a, b = int(m.group(1)), int(m.group(2))
+# 			if a > 12:
+# 				day_first += 1
+# 			elif b > 12:
+# 				month_first += 1
+# 	if month_first > day_first:
+# 		return "mdy"
+# 	if day_first:
+# 		return "dmy"
+# 	fmt = (frappe.db.get_default("date_format") or "dd-mm-yyyy").lower()
+# 	return "mdy" if fmt.startswith("mm") else "dmy"
+#
+#
+# def _parse_date(value, order="dmy"):
+# 	if value in (None, ""):
+# 		return None
+# 	if isinstance(value, datetime):
+# 		return value.date()
+# 	if isinstance(value, date):
+# 		return value
+# 	if isinstance(value, (int, float)) and 20000 < value < 80000:
+# 		return (datetime(1899, 12, 30) + timedelta(days=float(value))).date()
+# 	text = cstr(value).strip()
+# 	m = re.match(r"^(\d{4})[/\-.](\d{1,2})[/\-.](\d{1,2})", text)
+# 	if m:
+# 		return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+# 	m = re.match(r"^(\d{1,2})[/\-. ](\d{1,2})[/\-. ](\d{2,4})", text)
+# 	if m:
+# 		a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+# 		y = y + 2000 if y < 100 else y
+# 		d, mth = (a, b) if order == "dmy" else (b, a)
+# 		try:
+# 			return date(y, mth, d)
+# 		except ValueError:
+# 			return None
+# 	m = re.match(r"^(\d{1,2})[\s\-/.]*([A-Za-z]{3})[A-Za-z]*[\s\-/.,]*(\d{2,4})", text)
+# 	if m and m.group(2).lower() in MONTHS:
+# 		y = int(m.group(3))
+# 		y = y + 2000 if y < 100 else y
+# 		try:
+# 			return date(y, MONTHS[m.group(2).lower()], int(m.group(1)))
+# 		except ValueError:
+# 			return None
+# 	m = re.match(r"^([A-Za-z]{3})[A-Za-z]*[\s\-/.]+(\d{1,2})[,\s\-/.]+(\d{2,4})", text)
+# 	if m and m.group(1).lower() in MONTHS:
+# 		y = int(m.group(3))
+# 		y = y + 2000 if y < 100 else y
+# 		try:
+# 			return date(y, MONTHS[m.group(1).lower()], int(m.group(2)))
+# 		except ValueError:
+# 			return None
+# 	return None
+#
+#
+# def _parse_amount(value):
+# 	"""Returns (amount, hint) where hint is 'cr'/'dr'/None from suffixes."""
+# 	if value in (None, ""):
+# 		return 0.0, None
+# 	if isinstance(value, (int, float)):
+# 		return float(value), None
+# 	text = cstr(value).strip()
+# 	hint = None
+# 	if re.search(r"\bcr\.?$", text, re.I):
+# 		hint = "cr"
+# 	elif re.search(r"\bdr\.?$", text, re.I):
+# 		hint = "dr"
+# 	negative = text.startswith("(") and text.endswith(")") or text.startswith("-") or text.endswith("-")
+# 	digits = re.sub(r"[^0-9.]", "", text)
+# 	if not digits or digits == ".":
+# 		return 0.0, hint
+# 	try:
+# 		amount = float(digits)
+# 	except ValueError:
+# 		return 0.0, hint
+# 	return (-amount if negative else amount), hint
+#
+#
+# def _parse_statement(rows, header_idx, mapping):
+# 	body = rows[header_idx + 1 :]
+# 	order = _date_order([r[mapping["date"]] for r in body if len(r) > mapping["date"]])
+#
+# 	def cell(row, key):
+# 		idx = mapping.get(key)
+# 		if idx is None or idx >= len(row):
+# 			return None
+# 		return row[idx]
+#
+# 	parsed, skipped = [], 0
+# 	for row in body:
+# 		if not row or all(c in (None, "") for c in row):
+# 			continue
+# 		txn_date = _parse_date(cell(row, "date"), order)
+# 		if not txn_date:
+# 			skipped += 1
+# 			continue
+# 		deposit = withdrawal = 0.0
+# 		if "withdrawal" in mapping or "deposit" in mapping:
+# 			w, _w = _parse_amount(cell(row, "withdrawal"))
+# 			d, _d = _parse_amount(cell(row, "deposit"))
+# 			withdrawal, deposit = abs(w), abs(d)
+# 		else:
+# 			amount, hint = _parse_amount(cell(row, "amount"))
+# 			type_text = re.sub(r"[^a-z]", "", cstr(cell(row, "type")).lower())
+# 			if type_text in ("cr", "c", "credit", "dep", "deposit") or hint == "cr":
+# 				deposit = abs(amount)
+# 			elif type_text in ("dr", "d", "debit", "wd", "wdl", "withdrawal") or hint == "dr":
+# 				withdrawal = abs(amount)
+# 			elif amount < 0:
+# 				withdrawal = abs(amount)
+# 			else:
+# 				deposit = amount
+# 		if not deposit and not withdrawal:
+# 			skipped += 1
+# 			continue
+# 		balance_raw = cell(row, "balance")
+# 		balance = None
+# 		if balance_raw not in (None, ""):
+# 			b, b_hint = _parse_amount(balance_raw)
+# 			balance = -abs(b) if b_hint == "dr" else b
+# 		reference = cstr(cell(row, "reference")).strip()
+# 		if reference.endswith(".0") and reference[:-2].isdigit():
+# 			reference = reference[:-2]
+# 		parsed.append(
+# 			{
+# 				"date": str(txn_date),
+# 				"description": re.sub(r"\s+", " ", cstr(cell(row, "description")).strip())[:1000],
+# 				"reference_number": reference[:140] or None,
+# 				"deposit": flt(deposit, 2),
+# 				"withdrawal": flt(withdrawal, 2),
+# 				"balance": flt(balance, 2) if balance is not None else None,
+# 			}
+# 		)
+# 	return parsed, skipped
+#
+#
+# def _dup_key(bank_account, row):
+# 	return (
+# 		str(row["date"]),
+# 		flt(row["deposit"], 2),
+# 		flt(row["withdrawal"], 2),
+# 		cstr(row.get("reference_number")).strip().upper() or re.sub(r"\W+", "", cstr(row.get("description")).upper())[:60],
+# 	)
+#
+#
+# def _mark_duplicates(bank_account, parsed):
+# 	if not parsed:
+# 		return
+# 	dates = [r["date"] for r in parsed]
+# 	existing = frappe.db.sql(
+# 		"""
+# 		SELECT date, deposit, withdrawal, reference_number, description
+# 		FROM `tabBank Transaction`
+# 		WHERE bank_account = %s AND docstatus < 2 AND date BETWEEN %s AND %s
+# 		""",
+# 		(bank_account, min(dates), max(dates)),
+# 		as_dict=True,
+# 	)
+# 	db_counts = Counter(_dup_key(bank_account, {**r, "date": str(r.date)}) for r in existing)
+# 	seen = Counter()
+# 	for row in parsed:
+# 		key = _dup_key(bank_account, row)
+# 		seen[key] += 1
+# 		row["duplicate"] = seen[key] <= db_counts.get(key, 0)
+#
+#
+# def _statement_payload(file_url, bank_account, mapping=None):
+# 	core._bank_account_context(bank_account)
+# 	rows = _read_table(file_url)
+# 	header_idx, detected = _find_header(rows)
+# 	if mapping:
+# 		mapping = {k: cint(v) for k, v in (core._as_json(mapping, {}) or {}).items() if v not in (None, "", -1, "-1")}
+# 	else:
+# 		mapping = detected
+# 	parsed, skipped = _parse_statement(rows, header_idx, mapping)
+# 	_mark_duplicates(bank_account, parsed)
+# 	header = [cstr(c) for c in rows[header_idx]]
+# 	return header, mapping, parsed, skipped
+#
+#
+# @frappe.whitelist()
+# def preview_statement(file_url, bank_account, mapping=None):
+# 	core._check_perm("Bank Transaction", "create")
+# 	header, mapping, parsed, skipped = _statement_payload(file_url, bank_account, mapping)
+# 	new_rows = [r for r in parsed if not r["duplicate"]]
+# 	with_balance = [r for r in parsed if r["balance"] is not None]
+# 	return {
+# 		"header": header,
+# 		"mapping": mapping,
+# 		"rows": parsed[:300],
+# 		"total": len(parsed),
+# 		"new": len(new_rows),
+# 		"duplicates": len(parsed) - len(new_rows),
+# 		"skipped": skipped,
+# 		"from_date": min((r["date"] for r in parsed), default=None),
+# 		"to_date": max((r["date"] for r in parsed), default=None),
+# 		"total_in": sum(r["deposit"] for r in new_rows),
+# 		"total_out": sum(r["withdrawal"] for r in new_rows),
+# 		"closing_balance": with_balance[-1]["balance"] if with_balance else None,
+# 	}
+#
+#
+# @frappe.whitelist()
+# def import_statement(file_url, bank_account, mapping=None, auto_reconcile=1, threshold=None, include_transfers=1, invoice_payments=0):
+# 	core._check_perm("Bank Transaction", "create")
+# 	ctx = core._bank_account_context(bank_account)
+# 	header, mapping, parsed, skipped = _statement_payload(file_url, bank_account, mapping)
+# 	if len(parsed) > 3000:
+# 		frappe.throw(_("Please import at most 3000 lines at a time (split the statement by month)."))
+# 	currency = _currency_of(ctx.account)
+# 	created, errors = [], []
+# 	for idx, row in enumerate(parsed, 1):
+# 		if row["duplicate"]:
+# 			continue
+# 		try:
+# 			doc = frappe.new_doc("Bank Transaction")
+# 			doc.bank_account = bank_account
+# 			doc.company = ctx.company
+# 			doc.date = row["date"]
+# 			doc.deposit = row["deposit"]
+# 			doc.withdrawal = row["withdrawal"]
+# 			doc.description = row["description"]
+# 			doc.reference_number = row["reference_number"]
+# 			if currency and doc.meta.has_field("currency"):
+# 				doc.currency = currency
+# 			doc.insert()
+# 			doc.submit()
+# 			created.append(doc.name)
+# 		except Exception as exc:
+# 			errors.append({"row": idx, "error": str(exc)})
+#
+# 	# remember the bank's end-of-day balances -> statement closing balance on any date
+# 	balances = _statement_balances(bank_account)
+# 	for row in parsed:
+# 		if row["balance"] is not None:
+# 			balances[row["date"]] = row["balance"]
+# 	if any(r["balance"] is not None for r in parsed):
+# 		_save_statement_balances(bank_account, balances)
+#
+# 	from_date = min((r["date"] for r in parsed), default=None)
+# 	to_date = max((r["date"] for r in parsed), default=None)
+# 	file_name = frappe.db.get_value("File", {"file_url": file_url}, "file_name")
+# 	frappe.get_doc(
+# 		{
+# 			"doctype": "Comment",
+# 			"comment_type": "Info",
+# 			"reference_doctype": "Bank Account",
+# 			"reference_name": bank_account,
+# 			"content": json.dumps(
+# 				{
+# 					"rtt_import": 1,
+# 					"file_url": file_url,
+# 					"file_name": file_name,
+# 					"created": len(created),
+# 					"duplicates": sum(1 for r in parsed if r["duplicate"]),
+# 					"errors": len(errors),
+# 					"from_date": from_date,
+# 					"to_date": to_date,
+# 				}
+# 			),
+# 		}
+# 	).insert(ignore_permissions=True)
+# 	frappe.db.commit()
+#
+# 	auto = None
+# 	if cint(auto_reconcile) and created and from_date:
+# 		auto = auto_match(
+# 			bank_account,
+# 			from_date,
+# 			to_date,
+# 			names=created,
+# 			threshold=threshold,
+# 			include_transfers=include_transfers,
+# 			invoice_payments=invoice_payments,
+# 		)
+# 	return {
+# 		"created": len(created),
+# 		"duplicates": sum(1 for r in parsed if r["duplicate"]),
+# 		"skipped": skipped,
+# 		"errors": errors[:50],
+# 		"from_date": from_date,
+# 		"to_date": to_date,
+# 		"auto": auto,
+# 	}
+#
+#
+# @frappe.whitelist()
+# def get_previous_imports(bank_account):
+# 	core._check_perm("Bank Account")
+# 	out = []
+# 	for c in frappe.get_all(
+# 		"Comment",
+# 		filters={"reference_doctype": "Bank Account", "reference_name": bank_account, "comment_type": "Info", "content": ["like", '%"rtt_import"%']},
+# 		fields=["content", "creation", "owner"],
+# 		order_by="creation desc",
+# 		limit_page_length=20,
+# 	):
+# 		try:
+# 			data = json.loads(c.content)
+# 		except Exception:
+# 			continue
+# 		data.update({"on": str(c.creation), "by": frappe.utils.get_fullname(c.owner)})
+# 		out.append(data)
+# 	return out

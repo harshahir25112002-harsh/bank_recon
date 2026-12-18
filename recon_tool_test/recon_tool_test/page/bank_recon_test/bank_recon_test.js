@@ -21,11 +21,8 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 	const WEEKDAYS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
 	// dates can be picked from 2001 up to today, never in the future
 	const FIRST_DATE = "2001-01-01";
-	// a match scoring this much is sure enough to reconcile without asking
-	const SURE = 86;
-	// engine score: exact amount 40, same date 22 / within 3 days 16, reference 24, party 12 ...
-	// below 55 (e.g. same amount but weeks apart) a candidate is not worth offering as a match
-	const POSSIBLE = 55;
+	// Best Match badge: same amount (50) plus a date within 3 days (7), or a reference (30) / party (15) in the narration
+	const BEST_SCORE = 57;
 	const BANK_CHARGE_HINT = /\b(CHARGES?|CHGS|CHRGS?|COMMISSION|FEES?|SMS ALERT|INTEREST|INT\.?\s?(?:CR|DR|PD|COLL)|TDS|GST|PENALTY|AMC|MIN(?:IMUM)? BAL)\b/;
 	const IFSC = /^[A-Z]{4}0[A-Z0-9]{6}$/;
 	const UPI_HANDLE = /^(OK[A-Z]+|YBL|IBL|AXL|APL|PAYTM|UPI)$/; // name@okaxis is not Axis Finance
@@ -151,8 +148,9 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 	// Needs Correction shows only when entries are marked cleared but do not agree with the bank statement.
 	const TABS = () => [
 		["match", __("Match and Reconcile"), ICON.shuffle],
-		["statement", __("Reconciliation Statement"), ICON.receipt],
-		["incorrect", __("Needs Correction"), ICON.warn],
+		// switched off for now; uncomment (and the code marked "switched off") to bring them back
+		// ["statement", __("Reconciliation Statement"), ICON.receipt],
+		// ["incorrect", __("Needs Correction"), ICON.warn],
 	];
 	const bank_avatar = (a) => {
 		const bank = a.bank || a.account_name || a.name || "";
@@ -200,8 +198,6 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			this.seq = 0;
 			this.$root = $(`<div class="rtt"></div>`).appendTo(page.main);
 			const prefs = this.load_prefs();
-			// Auto Reconcile also pairs transfers between own bank accounts; payments for invoices are made only on a click
-			this.settings = { include_transfers: 1, invoice_payments: 0 };
 			this.state = {
 				company: prefs.company,
 				account: prefs.account,
@@ -209,16 +205,21 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 				from: prefs.from,
 				to: ymd(today()),
 				tab: "match",
-				// reconciled and unreconciled lines together, each tagged
-				status: "all",
+				// To Reconcile first: the open lines are the work to do
+				status: "unreconciled",
 				search: "",
 				amount: "",
 				direction: "all",
 				txns: [],
 				counts: { unreconciled: 0, reconciled: 0, all: 0 },
-				best: {},
 				selected: null,
+				// right pane: Best Match suggestions + every open entry, oldest first
+				cand_best: [],
 				candidates: [],
+				cand_total: 0,
+				cand_more: false,
+				cand_start: 0,
+				cand_search: "",
 				cand_checked: new Set(),
 				cand_filter: "all",
 				ptab: "match",
@@ -227,12 +228,8 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 				start: 0,
 				has_more: false,
 			};
-			this.page.set_primary_action(__("Auto Reconcile"), () => this.auto_reconcile(), "check");
+			// no Auto Reconcile: every match is the user's own click
 			this.init();
-		}
-
-		get threshold() {
-			return SURE;
 		}
 
 		// ------------------------------------------------------------ prefs
@@ -308,9 +305,8 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 		reload() {
 			this.save_prefs();
 			this.state.selected = null;
-			this.state.best = {};
 			this.refresh_summary();
-			this.check_incorrect();
+			// this.check_incorrect(); // Needs Correction tab is switched off for now
 			this.render_tab();
 		}
 
@@ -827,8 +823,9 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 		render_tab() {
 			if (!this.state.account) return;
 			const tab = this.state.tab;
-			if (tab === "statement") return this.render_statement();
-			if (tab === "incorrect") return this.render_incorrect();
+			// switched off for now:
+			// if (tab === "statement") return this.render_statement();
+			// if (tab === "incorrect") return this.render_incorrect();
 			return this.render_match();
 		}
 
@@ -863,7 +860,6 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 							<input class="rtt-input rtt-amount" inputmode="decimal" placeholder="${__("Amount")}" value="${esc(this.state.amount)}">
 							${this.dd_html("direction")}${this.dd_html("status")}
 						</div>
-						<div class="rtt-bulkbar hidden"></div>
 						<div class="rtt-list"></div>
 					</div>
 					<div class="rtt-right">
@@ -917,13 +913,6 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			$m.on("click", ".rtt-txn", (e) => {
 				if ($(e.target).closest("button,a,input").length) return;
 				this.select_txn($(e.currentTarget).attr("data-name"));
-			});
-			$m.on("click", "[data-act=accept-best]", (e) => this.accept_best($(e.currentTarget).closest(".rtt-txn").attr("data-name"), $(e.currentTarget)));
-			$m.on("click", "[data-act=quick-create]", (e) => {
-				const name = $(e.currentTarget).closest(".rtt-txn").attr("data-name");
-				const kind = $(e.currentTarget).attr("data-kind");
-				this.select_txn(name, { ptab: "create" });
-				this.open_entry(kind);
 			});
 			$m.on("click", "[data-act=more]", () => this.load_txns(true));
 			this.render_panel();
@@ -990,7 +979,6 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 					s.start = r.start + r.transactions.length;
 					this.paint_counts();
 					this.render_list();
-					this.fetch_best(r.transactions.filter((t) => !t.is_reconciled).map((t) => t.name));
 					if (append) return;
 					const still = s.selected && s.txns.find((t) => t.name === s.selected.name);
 					if (!still) {
@@ -1014,30 +1002,6 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			this.$body.find(".rtt-res-n").text(c[this.state.status] || 0);
 		}
 
-		fetch_best(names) {
-			if (!names.length) return;
-			const chunks = [];
-			for (let i = 0; i < names.length; i += 20) chunks.push(names.slice(i, i + 20));
-			const token = this.list_token;
-			chunks.reduce(
-				(p, chunk) =>
-					p.then(() => {
-						if (token !== this.list_token) return;
-						return call("get_best_matches", { names: JSON.stringify(chunk), threshold: this.threshold })
-							.then((best) => {
-								if (token !== this.list_token) return;
-								chunk.forEach((n) => {
-									this.state.best[n] = best[n] || null;
-									this.render_txn_match(n);
-								});
-								this.render_bulkbar();
-							})
-							.catch(noop);
-					}),
-				Promise.resolve()
-			);
-		}
-
 		render_list() {
 			const s = this.state;
 			const $list = this.$body.find(".rtt-list");
@@ -1050,7 +1014,6 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 						  )
 						: this.empty_html(__("No Bank Lines"), __("Nothing matches these filters in the selected period."))
 				);
-				this.render_bulkbar();
 				return;
 			}
 			$list.html(
@@ -1058,7 +1021,6 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 					(s.has_more ? `<button class="btn btn-default btn-sm rtt-more" data-act="more">${__("Load More")}</button>` : "")
 			);
 			this.highlight();
-			this.render_bulkbar();
 		}
 
 		txn_html(t) {
@@ -1081,7 +1043,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 					<span class="rtt-amt ${is_in ? "in" : "out"}">${this.money(t.amount)}</span>
 				</div>
 				${partial ? `<div class="rtt-left-amt">${__("{0} still to match", [this.money(t.unallocated_amount)])}</div>` : ""}
-				<div class="rtt-txn-match" data-match="${esc(t.name)}">${this.txn_match_html(t)}</div>
+				${t.is_reconciled ? `<div class="rtt-txn-match" data-match="${esc(t.name)}">${this.txn_match_html(t)}</div>` : ""}
 			</div>`;
 		}
 
@@ -1094,56 +1056,15 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 				.join(", ");
 		}
 
+		// a reconciled line shows what it is linked to; open lines are matched in pane 2
 		txn_match_html(t) {
-			if (t.is_reconciled) {
-				return `<div class="rtt-m done">${ICON.ok}<span class="rtt-ellipsis">${this.vouchers_html(t.vouchers) || __("Reconciled")}</span></div>`;
-			}
-			const b = this.state.best[t.name];
-			if (b === undefined) return `<div class="rtt-m wait">${__("Looking for a match…")}</div>`;
-			if (b && (b.confident || cint(b.score) >= POSSIBLE)) {
-				const what = doc_label(b.doctype);
-				return `<div class="rtt-m ${b.confident ? "good" : "maybe"}">
-					${b.confident ? ICON.ok : ICON.dot}
-					<span class="rtt-ellipsis">${b.confident ? "" : `${__("Possible Match")}: `}<span class="rtt-doc">${esc(what)}</span> <b>${esc(b.name)}</b>${b.party_name ? ` · ${esc(b.party_name)}` : ""}${
-					b.amount_difference ? ` · <span class="rtt-red">${__("differs by {0}", [this.money(Math.abs(b.amount_difference))])}</span>` : ""
-				}</span>
-					<button class="btn btn-xs ${b.confident ? "btn-primary" : "btn-default"}" data-act="accept-best">${b.is_invoice ? __("Pay & Reconcile") : __("Accept")}</button>
-				</div>`;
-			}
-			const s = this.suggest_for(t);
-			return `<div class="rtt-m none"><span class="rtt-ellipsis">${__("No matching entry in books")} · ${esc(s.hint)}</span>
-				<button class="btn btn-xs btn-default" data-act="quick-create" data-kind="${s.kind}">${kind_title(s.kind)}</button></div>`;
-		}
-
-		render_txn_match(name) {
-			const t = this.state.txns.find((x) => x.name === name);
-			if (!t) return;
-			this.$body.find(`[data-match="${CSS.escape(name)}"]`).html(this.txn_match_html(t));
+			if (!t.is_reconciled) return "";
+			return `<div class="rtt-m done">${ICON.ok}<span class="rtt-ellipsis">${this.vouchers_html(t.vouchers) || __("Reconciled")}</span></div>`;
 		}
 
 		highlight() {
 			const sel = this.state.selected && this.state.selected.name;
 			this.$body.find(".rtt-txn").each((_, el) => $(el).toggleClass("active", $(el).attr("data-name") === sel));
-		}
-
-		render_bulkbar() {
-			const $bar = this.$body.find(".rtt-bulkbar");
-			if (!$bar.length) return;
-			const sure =
-				this.state.status === "reconciled"
-					? []
-					: this.state.txns.filter((t) => {
-							const b = this.state.best[t.name];
-							return !t.is_reconciled && b && b.confident && (!b.is_invoice || this.settings.invoice_payments);
-					  });
-			if (!sure.length) {
-				$bar.addClass("hidden").empty();
-				return;
-			}
-			$bar.removeClass("hidden").html(`
-				<span>${ICON.bolt} ${__("{0} bank lines have a sure match", [sure.length])}</span>
-				<button class="btn btn-xs btn-primary" data-act="accept-all-sure">${__("Reconcile All {0}", [sure.length])}</button>`);
-			$bar.find("[data-act=accept-all-sure]").on("click", () => this.auto_reconcile(sure.map((t) => t.name)));
 		}
 
 		// what to create for a line with no match: remembered choice, loan template, narration hints
@@ -1216,10 +1137,12 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			if (!same || opts.force) {
 				this.state.cand_checked.clear();
 				this.state.candidates = [];
+				this.state.cand_best = [];
 				this.cand_meta = null;
 			}
 			if (!same) {
 				this.state.cand_filter = "all";
+				this.state.cand_search = "";
 				this.state.kind = null;
 				this.state.ptab = "match";
 				this.state.ptab_auto = true;
@@ -1291,42 +1214,57 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			const $p = this.$body.find(".rtt-panel");
 			$p.find(".rtt-ptab").removeClass("active").filter(`[data-ptab=${ptab}]`).addClass("active");
 			if (this.cand_meta && this.state.selected && this.cand_meta.name === this.state.selected.name) {
-				$p.find(".rtt-cand-count").text(this.state.candidates.length).removeClass("hidden");
+				$p.find(".rtt-cand-count").text(this.state.cand_total).removeClass("hidden");
 			}
 			if (ptab === "match") this.render_match_body();
 			else this.render_create_body();
 		}
 
-		load_candidates(search = "") {
-			const t = this.state.selected;
+		// Best Match (same amount, ranked by reference / party / date) + every open entry, oldest first
+		load_candidates(search = this.state.cand_search || "", append = false) {
+			const s = this.state;
+			const t = s.selected;
 			if (!t || t.is_reconciled) return Promise.resolve();
-			this.$body.find(".rtt-cands").html(`<div class="rtt-skel rtt-skel-tall"></div>`.repeat(2));
-			const p = call("get_match_candidates", { bank_transaction: t.name, search }).then((r) => {
-				if (!this.state.selected || this.state.selected.name !== t.name) return;
-				this.state.candidates = r.candidates || [];
-				this.cand_meta = { name: t.name, transfer_pair: r.transfer_pair || null };
-				this.$body.find(".rtt-cand-count").text(this.state.candidates.length).removeClass("hidden");
-				if (this.tr && this.tr.txn === t.name) this.tr.on_pair();
-				if (!search && this.state.ptab_auto) {
-					const useful = this.state.candidates.some((c) => cint(c.score) >= POSSIBLE);
-					if (!useful && this.state.ptab !== "create") return this.set_ptab("create", false);
-				}
-				if (this.state.ptab === "match") this.render_candidates();
-			});
-			return p.catch(noop);
+			s.cand_search = search;
+			if (!append) {
+				s.cand_start = 0;
+				this.$body.find(".rtt-cands").html(`<div class="rtt-skel rtt-skel-tall"></div>`.repeat(2));
+			}
+			const token = (this.cand_token = (this.cand_token || 0) + 1);
+			return call("get_match_candidates", { bank_transaction: t.name, search, entry_type: s.cand_filter, start: s.cand_start, page_length: 50 })
+				.then((r) => {
+					if (token !== this.cand_token || !s.selected || s.selected.name !== t.name) return;
+					if (append) s.candidates = s.candidates.concat(r.entries || []);
+					else {
+						s.cand_best = r.best || [];
+						s.candidates = r.entries || [];
+						s.cand_total = cint(r.total);
+					}
+					s.cand_more = !!r.has_more;
+					s.cand_start = cint(r.start) + (r.entries || []).length;
+					this.cand_meta = { name: t.name, transfer_pair: r.transfer_pair || null };
+					this.$body.find(".rtt-cand-count").text(s.cand_total).removeClass("hidden");
+					if (this.tr && this.tr.txn === t.name) this.tr.on_pair();
+					// nothing open in the books at all: go straight to Create New Entry
+					if (!append && !search && s.cand_filter === "all" && s.ptab_auto && !s.candidates.length && !s.cand_best.length) {
+						if (s.ptab !== "create") return this.set_ptab("create", false);
+					}
+					if (s.ptab === "match") this.render_candidates();
+				})
+				.catch(noop);
 		}
 
 		render_match_body() {
 			const $pb = this.$body.find(".rtt-pbody");
 			const chips = [
 				["all", __("All")],
+				["same", __("Same Amount")],
 				["Payment Entry", __("Payment Entries")],
 				["Journal Entry", __("Journal Entries")],
-				["invoice", __("Invoices")],
 			];
 			$pb.html(`
 				<div class="rtt-cand-tools">
-					<div class="rtt-search-wrap">${ICON.search}<input class="rtt-input rtt-cand-search" placeholder="${__("Search entries by number, party, reference or amount")}"></div>
+					<div class="rtt-search-wrap">${ICON.search}<input class="rtt-input rtt-cand-search" placeholder="${__("Search by entry number, party, reference or amount")}" value="${esc(this.state.cand_search)}"></div>
 					<div class="rtt-chips">${chips
 						.map(([k, l]) => `<button class="rtt-fchip ${this.state.cand_filter === k ? "active" : ""}" data-f="${esc(k)}">${l}</button>`)
 						.join("")}</div>
@@ -1341,30 +1279,73 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 				this.state.cand_filter = $(e.currentTarget).attr("data-f");
 				$pb.find(".rtt-fchip").removeClass("active");
 				$(e.currentTarget).addClass("active");
-				this.render_candidates();
+				this.load_candidates();
 			});
 			if (this.cand_meta && this.state.selected && this.cand_meta.name === this.state.selected.name) this.render_candidates();
 			else $pb.find(".rtt-cands").html(`<div class="rtt-skel rtt-skel-tall"></div>`.repeat(2));
 		}
 
-		cand_tag(c, is_top) {
-			if (is_top && c.amount_match && cint(c.score) >= this.threshold) return { cls: "good", text: __("Best Match") };
-			if (cint(c.score) >= POSSIBLE) return { cls: "maybe", text: __("Possible Match") };
-			return { cls: "", text: "" };
+		cand_by_key(key) {
+			return this.state.cand_best.concat(this.state.candidates).find((x) => `${x.doctype}|${x.name}` === key);
+		}
+
+		cand_html(c, tag) {
+			const key = `${c.doctype}|${c.name}`;
+			const flag = (ok) => (ok ? ICON.ok : ICON.no);
+			const gap = c.date_gap === null || c.date_gap === undefined ? "" : c.date_gap === 0 ? __("same day") : __("{0} days apart", [c.date_gap]);
+			const why = [
+				c.amount_match && __("Same amount"),
+				c.reference_match && __("Reference found in narration"),
+				c.party_match && __("Party found in narration"),
+				c.date_match && __("Same date"),
+			].filter(Boolean);
+			const badge =
+				tag === "best"
+					? `<span class="rtt-tag good">${__("Best Match")}</span>`
+					: c.amount_match
+					? `<span class="rtt-tag maybe">${__("Same Amount")}</span>`
+					: "";
+			return `
+			<div class="rtt-cand ${tag === "best" ? "is-best" : ""}" data-key="${esc(key)}">
+				<div class="rtt-cand-top">
+					<input type="checkbox" class="rtt-cand-check" ${this.state.cand_checked.has(key) ? "checked" : ""} title="${__("Tick several entries to reconcile them together")}">
+					<span class="rtt-doc">${esc(doc_label(c.doctype))}</span>
+					${link(c.doctype, c.name)}
+					${c.voucher_subtype ? `<span class="rtt-muted">${esc(__(c.voucher_subtype))}</span>` : ""}
+					<span class="rtt-grow"></span>
+					${badge}
+				</div>
+				${c.party_name ? `<div class="rtt-cand-party">${ICON.user} ${esc(c.party_name)}${c.party_type ? ` <span class="rtt-muted">· ${esc(__(c.party_type))}</span>` : ""}</div>` : ""}
+				<div class="rtt-cand-facts">
+					<div><label>${__("Amount")}</label><b>${this.money(c.amount)} ${flag(c.amount_match)}</b></div>
+					<div><label>${__("Date")}</label><b title="${esc(gap)}">${user_date(c.posting_date) || "—"} ${flag(c.date_gap !== null && c.date_gap <= 3)}</b></div>
+					<div><label>${__("Reference")}</label><b class="rtt-ellipsis" title="${esc(c.reference || "")}">${c.reference ? `${esc(c.reference)} ${flag(c.reference_match)}` : "—"}</b></div>
+					<div class="rtt-cand-act"><button class="btn btn-sm ${tag === "best" ? "btn-primary" : "btn-default"}" data-act="reconcile-one">${__("Reconcile")}</button></div>
+				</div>
+				${
+					flt(c.allocated) > 0.005
+						? `<div class="rtt-cand-note">${__("Entry of {0}: {1} already used by other bank lines, {2} left", [this.money(c.voucher_amount), this.money(c.allocated), this.money(c.amount)])}</div>`
+						: ""
+				}
+				${why.length ? `<div class="rtt-cand-why">${why.map((w) => `<span>${ICON.ok} ${esc(w)}</span>`).join("")}${gap && !c.date_match ? `<span class="rtt-muted">${esc(gap)}</span>` : ""}</div>` : ""}
+			</div>`;
 		}
 
 		render_candidates() {
+			const s = this.state;
 			const $c = this.$body.find(".rtt-cands");
 			if (!$c.length) return;
-			const f = this.state.cand_filter;
-			const all = this.state.candidates;
-			const top_key = all.length ? `${all[0].doctype}|${all[0].name}` : null;
-			const rows = all.filter((c) => f === "all" || (f === "invoice" ? c.is_invoice : c.doctype === f));
-			if (!rows.length) {
+			const best = s.cand_best;
+			const best_keys = new Set(best.map((c) => `${c.doctype}|${c.name}`));
+			const rows = s.candidates.filter((c) => !best_keys.has(`${c.doctype}|${c.name}`));
+			if (!best.length && !rows.length) {
+				const filtered = s.cand_search || s.cand_filter !== "all";
 				$c.html(
 					this.empty_html(
-						all.length ? __("Nothing of This Type") : __("No Matching Entry in Your Books"),
-						__("Create the entry in one step. It is submitted and reconciled automatically."),
+						filtered ? __("Nothing Matches This Search") : __("No Open Entry in Your Books"),
+						filtered
+							? __("Clear the search or pick All to see every open entry.")
+							: __("Make the Payment Entry (for example from the Purchase Invoice), or create it here in one step."),
 						`<button class="btn btn-sm btn-primary" data-act="go-create">${__("Create New Entry")}</button>`
 					)
 				);
@@ -1372,49 +1353,27 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 				this.render_cand_foot();
 				return;
 			}
-			const flag = (ok) => (ok ? ICON.ok : ICON.no);
+			const left = this.money(s.selected.unallocated_amount);
 			$c.html(
-				rows
-					.map((c) => {
-						const key = `${c.doctype}|${c.name}`;
-						const tag = this.cand_tag(c, key === top_key);
-						const facts = c.is_invoice
-							? `<div><label>${__("Outstanding")}</label><b>${this.money(c.amount)} ${flag(c.amount_match)}</b></div>
-								<div><label>${__("Invoice Date")}</label><b>${user_date(c.posting_date) || "—"}</b></div>
-								<div><label>${__("Due Date")}</label><b>${user_date(c.due_date) || "—"}</b></div>`
-							: `<div><label>${__("Amount")}</label><b>${this.money(c.amount)} ${flag(c.amount_match)}</b></div>
-								<div><label>${__("Date")}</label><b>${user_date(c.posting_date) || "—"} ${flag(c.date_match)}</b></div>
-								<div><label>${__("Reference")}</label><b class="rtt-ellipsis" title="${esc(c.reference || "")}">${c.reference ? `${esc(c.reference)} ${flag(c.reference_match)}` : "—"}</b></div>`;
-						return `
-						<div class="rtt-cand ${tag.cls === "good" ? "is-best" : ""}" data-key="${esc(key)}">
-							<div class="rtt-cand-top">
-								<input type="checkbox" class="rtt-cand-check" ${this.state.cand_checked.has(key) ? "checked" : ""} title="${__("Tick several entries to reconcile them together")}">
-								<span class="rtt-doc">${esc(doc_label(c.doctype))}</span>
-								${link(c.doctype, c.name)}
-								${c.bill_no ? `<span class="rtt-muted">${esc(c.bill_no)}</span>` : ""}
-								<span class="rtt-grow"></span>
-								${tag.text ? `<span class="rtt-tag ${tag.cls}" title="${esc(c.comment || "")}">${tag.text}</span>` : ""}
-							</div>
-							${c.party_name ? `<div class="rtt-cand-party">${ICON.user} ${esc(c.party_name)}${c.party_type ? ` <span class="rtt-muted">· ${esc(__(c.party_type))}</span>` : ""}</div>` : ""}
-							<div class="rtt-cand-facts">
-								${facts}
-								<div class="rtt-cand-act"><button class="btn btn-sm ${tag.cls === "good" ? "btn-primary" : "btn-default"}" data-act="reconcile-one">${
-							c.is_invoice ? __("Pay & Reconcile") : __("Reconcile")
-						}</button></div>
-							</div>
-							${c.is_invoice ? `<div class="rtt-cand-note">${__("Creates a Payment Entry for this invoice, submits it and links it to this bank line.")}</div>` : ""}
-						</div>`;
-					})
-					.join("")
+				(best.length
+					? `<div class="rtt-cand-sec">${ICON.bolt} ${__("Best Match")}<span class="rtt-sec-note">${__("Same amount ({0}), ranked by reference, party and date", [left])}</span></div>` +
+					  best.map((c, i) => this.cand_html(c, i === 0 && cint(c.score) >= BEST_SCORE ? "best" : "same")).join("")
+					: s.cand_filter === "all" && !s.cand_search
+					? `<div class="rtt-cand-sec rtt-muted">${__("No open entry has the same amount ({0})", [left])}</div>`
+					: "") +
+					`<div class="rtt-cand-sec">${__("All Open Entries")}<span class="rtt-sec-note">${__("Oldest first · {0} open", [s.cand_total])}</span></div>` +
+					(rows.length ? rows.map((c) => this.cand_html(c, "")).join("") : `<div class="rtt-muted rtt-pad">${__("No other open entries")}</div>`) +
+					(s.cand_more ? `<button class="btn btn-default btn-sm rtt-more" data-act="cand-more">${__("Load More")}</button>` : "")
 			);
+			$c.find("[data-act=cand-more]").on("click", (e) => busy($(e.currentTarget), this.load_candidates(s.cand_search, true)).catch(noop));
 			$c.find("[data-act=reconcile-one]").on("click", (e) => {
-				const [doctype, ...rest] = $(e.currentTarget).closest(".rtt-cand").attr("data-key").split("|");
-				busy($(e.currentTarget), this.do_reconcile(this.state.selected.name, [{ doctype, name: rest.join("|") }])).catch(noop);
+				const c = this.cand_by_key($(e.currentTarget).closest(".rtt-cand").attr("data-key"));
+				if (c) busy($(e.currentTarget), this.reconcile_selected([c])).catch(noop);
 			});
 			$c.find(".rtt-cand-check").on("change", (e) => {
 				const key = $(e.target).closest(".rtt-cand").attr("data-key");
-				if (e.target.checked) this.state.cand_checked.add(key);
-				else this.state.cand_checked.delete(key);
+				if (e.target.checked) s.cand_checked.add(key);
+				else s.cand_checked.delete(key);
 				this.render_cand_foot();
 			});
 			this.render_cand_foot();
@@ -1422,30 +1381,41 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 
 		render_cand_foot() {
 			const $f = this.$body.find(".rtt-cand-foot");
-			const keys = Array.from(this.state.cand_checked);
-			if (!keys.length) return $f.addClass("hidden").empty();
-			const total = keys.reduce((s, k) => {
-				const c = this.state.candidates.find((x) => `${x.doctype}|${x.name}` === k);
-				return s + (c ? Math.abs(flt(c.amount)) : 0);
-			}, 0);
+			const picked = Array.from(this.state.cand_checked).map((k) => this.cand_by_key(k)).filter(Boolean);
+			if (!picked.length) return $f.addClass("hidden").empty();
+			const total = picked.reduce((sum, c) => sum + Math.abs(flt(c.amount)), 0);
 			const remaining = flt(this.state.selected.unallocated_amount) - total;
 			$f.removeClass("hidden").html(`
-				<span>${__("{0} selected", [keys.length])} · <b>${this.money(total)}</b></span>
+				<span>${__("{0} selected", [picked.length])} · <b>${this.money(total)}</b></span>
 				<span>${__("Left on Bank Line")}: <b class="${Math.abs(remaining) < 0.005 ? "rtt-green" : "rtt-red"}">${this.money(remaining)}</b></span>
 				<span class="rtt-grow"></span>
 				<button class="btn btn-sm btn-primary">${__("Reconcile Selected")}</button>`);
-			$f.find("button").on("click", (e) =>
-				busy(
-					$(e.currentTarget),
-					this.do_reconcile(
-						this.state.selected.name,
-						keys.map((k) => {
-							const [doctype, ...rest] = k.split("|");
-							return { doctype, name: rest.join("|") };
-						})
-					)
-				).catch(noop)
-			);
+			$f.find("button").on("click", (e) => busy($(e.currentTarget), this.reconcile_selected(picked)).catch(noop));
+		}
+
+		// one click; when the amounts differ the user is told what will happen before anything is linked
+		reconcile_selected(entries) {
+			const t = this.state.selected;
+			if (!t || !entries.length) return Promise.reject();
+			const left = flt(t.unallocated_amount);
+			const total = entries.reduce((sum, c) => sum + Math.abs(flt(c.amount)), 0);
+			const go = () => this.do_reconcile(t.name, entries.map((c) => ({ doctype: c.doctype, name: c.name })));
+			if (Math.abs(total - left) < 0.005) return go();
+			const msg =
+				total < left
+					? __("The selected entries total {0}, but the bank line has {1} to match. The bank line will stay Partly Reconciled with {2} left. Reconcile anyway?", [
+							this.money(total),
+							this.money(left),
+							this.money(left - total),
+					  ])
+					: __("The selected entries total {0}, more than the {1} on the bank line. Only {1} will be used; {2} stays open on the entries for other bank lines. Reconcile anyway?", [
+							this.money(total),
+							this.money(left),
+							this.money(total - left),
+					  ]);
+			return new Promise((resolve, reject) => {
+				frappe.confirm(msg, () => go().then(resolve, reject), () => reject());
+			});
 		}
 
 		// ---------------------------------------------------------- create new entry (dialogs laid out like ERPNext v16)
@@ -2638,13 +2608,6 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 		}
 
 		// ---------------------------------------------------------- reconcile actions
-		accept_best(name, $btn) {
-			const b = this.state.best[name];
-			if (!b) return;
-			const p = this.do_reconcile(name, [{ doctype: b.doctype, name: b.name }]);
-			return ($btn ? busy($btn, p) : p).catch(noop);
-		}
-
 		do_reconcile(txn_name, vouchers) {
 			return call("reconcile", { bank_transaction: txn_name, vouchers: JSON.stringify(vouchers) }, { freeze: __("Reconciling…") }).then((r) => {
 				const created = (r && r.created) || [];
@@ -2662,7 +2625,6 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 
 		after_change(txn_name, label, created = [], partial = false) {
 			this.toast(label, () => this.undo(txn_name, created).catch(noop));
-			delete this.state.best[txn_name];
 			if (this.guess_cache) delete this.guess_cache[txn_name];
 			const idx = this.state.txns.findIndex((x) => x.name === txn_name);
 			if (!partial && this.state.status === "unreconciled" && idx >= 0) {
@@ -2704,34 +2666,6 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			});
 		}
 
-		// ---------------------------------------------------------- auto reconcile
-		auto_reconcile(names) {
-			if (!this.state.account) return;
-			return call(
-				"auto_match",
-				{
-					bank_account: this.state.account,
-					from_date: this.state.from,
-					to_date: this.state.to,
-					names: names ? JSON.stringify(names) : null,
-					threshold: this.threshold,
-					include_transfers: this.settings.include_transfers ? 1 : 0,
-					invoice_payments: this.settings.invoice_payments ? 1 : 0,
-				},
-				{ freeze: __("Matching bank lines with your books…") }
-			)
-				.then((r) => {
-					this.refresh_summary();
-					this.refresh_account_counts();
-					if (this.state.tab === "match") {
-						this.state.selected = null;
-						this.load_txns();
-					}
-					this.show_auto_result(r);
-				})
-				.catch(noop);
-		}
-
 		refresh_account_counts() {
 			call("get_init_data", { company: this.state.company })
 				.then((d) => {
@@ -2742,94 +2676,8 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 				.catch(noop);
 		}
 
-		show_auto_result(r) {
-			const d = new frappe.ui.Dialog({ title: __("Auto Reconcile Result"), size: "extra-large" });
-			d.$wrapper.addClass("rtt-dialog");
-			const tile = (n, label, cls) => `<div class="rtt-tile ${cls}"><div class="rtt-tile-n">${n}</div><div class="rtt-tile-l">${label}</div></div>`;
-			const head = (t) =>
-				`<span class="rtt-date">${user_date(t.date)}</span><span class="rtt-ellipsis" title="${esc(t.description || "")}">${esc(t.description || "")}</span><b class="${
-					t.direction === "Receive" ? "rtt-green" : ""
-				}">${t.direction === "Receive" ? "+" : "−"} ${this.money(t.amount)}</b>`;
-			const voucher = (v) =>
-				`${esc(doc_label(v.doctype))} ${link(v.doctype, v.name)}${v.created ? ` <span class="rtt-tag good">${__("New")}</span>` : ""}${
-					v.invoice ? ` <span class="rtt-muted">${__("for")}</span> ${link(v.invoice_doctype, v.invoice)}` : ""
-				}`;
-			d.$body.html(`
-				<div class="rtt">
-					<div class="rtt-tiles">
-						${tile(r.matched_count, __("Reconciled Automatically"), "good")}
-						${tile(r.review.length, __("Need Your OK (One Click)"), "mid")}
-						${tile(r.no_match.length, __("Not in Books Yet"), "low")}
-						${r.errors.length ? tile(r.errors.length, __("Could Not Reconcile"), "bad") : ""}
-					</div>
-					${
-						r.review.length
-							? `<div class="rtt-section-title">${__("Need Your OK")}<span class="rtt-grow"></span><button class="btn btn-xs btn-primary" data-act="accept-all">${__("Accept All Suggestions")}</button></div>
-						<div class="rtt-result-list">${r.review
-							.map((t) => {
-								const s = t.suggestions[0];
-								return `<div class="rtt-result-row" data-txn="${esc(t.name)}">${head(t)}<span class="rtt-arrow">${ICON.arrow}</span>
-									<span class="rtt-ellipsis">${esc(doc_label(s.doctype))} <b>${esc(s.name)}</b> ${esc(s.party_name || "")}</span>
-									<button class="btn btn-xs btn-default" data-act="accept">${s.is_invoice ? __("Pay & Reconcile") : __("Accept")}</button></div>`;
-							})
-							.join("")}</div>`
-							: ""
-					}
-					${
-						r.no_match.length
-							? `<div class="rtt-section-title">${__("Not in Books Yet")}<span class="rtt-sec-note">${__("Close this and use Create New Entry on each line.")}</span></div>
-						<div class="rtt-result-list">${r.no_match
-							.slice(0, 50)
-							.map((t) => `<div class="rtt-result-row">${head(t)}<span></span><span class="rtt-muted rtt-ellipsis">${esc((t.detected && t.detected.label) || "")}</span><span></span></div>`)
-							.join("")}${r.no_match.length > 50 ? `<div class="rtt-muted rtt-pad">${__("and {0} more", [r.no_match.length - 50])}</div>` : ""}</div>`
-							: ""
-					}
-					${
-						r.matched.length
-							? `<details class="rtt-details"><summary>${__("Show the {0} Reconciled Lines", [r.matched.length])}</summary><div class="rtt-result-list">${r.matched
-									.map((t) => `<div class="rtt-result-row">${head(t)}<span class="rtt-arrow">${ICON.arrow}</span><span class="rtt-ellipsis">${voucher(t.voucher)}</span><span></span></div>`)
-									.join("")}</div></details>`
-							: ""
-					}
-					${
-						r.errors.length
-							? `<div class="rtt-section-title rtt-red">${__("Could Not Reconcile")}</div><div class="rtt-result-list">${r.errors
-									.map((e) => `<div class="rtt-result-row">${head(e)}<span></span><span class="rtt-red rtt-small rtt-ellipsis" title="${esc(e.error)}">${esc(e.error)}</span><span></span></div>`)
-									.join("")}</div>`
-							: ""
-					}
-					${!r.processed ? this.empty_html(__("Nothing to Reconcile"), __("There are no open bank lines in this period.")) : ""}
-				</div>`);
-			const accept = (txn, $row) => {
-				const t = r.review.find((x) => x.name === txn);
-				const s = t.suggestions[0];
-				return call("reconcile", { bank_transaction: txn, vouchers: JSON.stringify([{ doctype: s.doctype, name: s.name }]) }).then(() => {
-					$row.addClass("is-done").find("button").replaceWith(`<span class="rtt-green">${ICON.ok}</span>`);
-				});
-			};
-			d.$body.find("[data-act=accept]").on("click", (e) => {
-				const $row = $(e.currentTarget).closest(".rtt-result-row");
-				busy($(e.currentTarget), accept($row.attr("data-txn"), $row)).catch(noop);
-			});
-			d.$body.find("[data-act=accept-all]").on("click", async (e) => {
-				$(e.currentTarget).prop("disabled", true);
-				for (const el of d.$body.find(".rtt-result-row[data-txn]").toArray()) {
-					const $row = $(el);
-					if ($row.hasClass("is-done")) continue;
-					try {
-						await accept($row.attr("data-txn"), $row);
-					} catch (err) {
-						$row.find("button").replaceWith(`<span class="rtt-red">${__("Failed")}</span>`);
-					}
-				}
-			});
-			d.onhide = () => {
-				this.refresh_summary();
-				this.refresh_account_counts();
-				if (this.state.tab === "match") this.load_txns();
-			};
-			d.show();
-		}
+		/* Reconciliation Statement and Needs Correction: switched off for now, kept for later.
+		   To restore: remove this comment, uncomment the two TABS rows, render_tab and check_incorrect in reload().
 
 		// ============================================================ RECONCILIATION STATEMENT (BRS)
 		render_statement() {
@@ -3037,6 +2885,8 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 		}
 
 		// ============================================================ toasts / keys
+		*/
+
 		toast(message, on_undo) {
 			const $t = $(`<div class="rtt-toast" role="status">${ICON.ok}<span>${esc(message)}</span>${on_undo ? `<a>${__("Undo")}</a>` : ""}</div>`).appendTo(this.$root.find(".rtt-toasts"));
 			$t.find("a").on("click", () => {
@@ -3059,7 +2909,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			if ($(".modal.show, .mk-modal").length) return;
 			const mod = e.ctrlKey || e.metaKey;
 			// Ctrl+P on the statement tab prints the statement itself, not the whole page
-			if (mod && !e.altKey && !e.shiftKey && (e.key === "p" || e.key === "P") && this.state.tab === "statement" && this.statement) {
+			if (mod && !e.altKey && !e.shiftKey && (e.key === "p" || e.key === "P") && this.state.tab === "statement" && this.statement && this.print_statement) {
 				e.preventDefault();
 				this.print_statement();
 				return;
@@ -3087,10 +2937,11 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 				e.preventDefault();
 				if (idx > 0) this.select_txn(list[idx - 1].name);
 			} else if (e.key === "Enter" && this.state.selected && !this.state.selected.is_reconciled && this.state.ptab === "match") {
-				const c = this.state.candidates[0];
-				if (!c || c.is_invoice || this.cand_tag(c, true).cls !== "good") return;
+				// Enter: reconcile the Best Match (same amount and close date / reference / party)
+				const c = this.state.cand_best[0];
+				if (!c || !c.amount_match || cint(c.score) < BEST_SCORE) return;
 				e.preventDefault();
-				this.do_reconcile(this.state.selected.name, [{ doctype: c.doctype, name: c.name }]).catch(noop);
+				this.reconcile_selected([c]).catch(noop);
 			} else if (e.key === "/") {
 				e.preventDefault();
 				this.$body.find(".rtt-search").trigger("focus");

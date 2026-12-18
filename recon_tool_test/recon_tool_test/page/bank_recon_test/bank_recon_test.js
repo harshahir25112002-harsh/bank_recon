@@ -175,9 +175,9 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 	const kind_sub = (k) =>
 		({
 			payment: __("Against a customer or supplier, settles their invoices"),
-			journal: __("Expenses, income, bank charges or a split"),
+			journal: __("Expenses, Income, Bank Charges or a Split"),
 			transfer: __("To or from another of your bank accounts"),
-			loan: __("Principal and interest from a loan template"),
+			loan: __("Principal and Interest from a Loan Template"),
 		})[k];
 	const KIND_ICON = { payment: ICON.cash, journal: ICON.doc, transfer: ICON.swap, loan: ICON.pct };
 	const req = (label) => `${label} <i class="rtt-req">*</i>`;
@@ -575,7 +575,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			const right = new Date(left.getFullYear(), left.getMonth() + 1, 1);
 			this.$root.find(".rtt-cal-pop").html(
 				`<div class="rtt-cal">${this.month_html(left, 0)}${this.month_html(right, 1)}</div>` +
-					`<div class="rtt-cal-foot"><button type="button" class="btn btn-xs btn-default" data-act="cal-today" title="${esc(__("Set the To date to today"))}">${__("To Date: Today")}</button></div>`
+					`<div class="rtt-cal-foot"><button type="button" class="btn btn-xs btn-default" data-act="cal-today" title="${esc(__("Set the To Date to Today"))}">${__("To Date: Today")}</button></div>`
 			);
 			this.paint_range();
 		}
@@ -598,7 +598,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 				cells += `<button type="button" class="${cls}${future ? " future" : ""}" data-d="${ymd(d)}" ${future ? "disabled" : ""}><span>${d.getDate()}</span></button>`;
 			}
 			const nav = (dir) =>
-				`<button type="button" class="rtt-cal-nav" data-nav="${dir}" aria-label="${dir < 0 ? __("Previous month") : __("Next month")}">${dir < 0 ? ICON.left : ICON.right}</button>`;
+				`<button type="button" class="rtt-cal-nav" data-nav="${dir}" aria-label="${dir < 0 ? __("Previous Month") : __("Next Month")}">${dir < 0 ? ICON.left : ICON.right}</button>`;
 			return `<div class="rtt-cal-month">
 				<div class="rtt-cal-head">
 					${side === 0 ? nav(-1) : `<span class="rtt-cal-navgap"></span>`}
@@ -755,7 +755,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 					</div>`;
 				})
 				.join("");
-			this.$root.find(".rtt-accounts").html(html || `<div class="rtt-muted">${__("No bank accounts for this company")}</div>`);
+			this.$root.find(".rtt-accounts").html(html || `<div class="rtt-muted">${__("No Bank Accounts for This Company")}</div>`);
 		}
 
 		refresh_summary() {
@@ -854,7 +854,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 								.join("")}
 						</div>
 						<div class="rtt-filters">
-							<div class="rtt-search-wrap">${ICON.search}<input class="rtt-input rtt-search" placeholder="${__("Search narration, reference or party")}" value="${esc(this.state.search)}"><span class="rtt-results"><b class="rtt-res-n">${
+							<div class="rtt-search-wrap">${ICON.search}<input class="rtt-input rtt-search" placeholder="${__("Search Narration, Reference or Party")}" value="${esc(this.state.search)}"><span class="rtt-results"><b class="rtt-res-n">${
 								this.state.counts[this.state.status] || 0
 							}</b> ${__("results")}</span></div>
 							<input class="rtt-input rtt-amount" inputmode="decimal" placeholder="${__("Amount")}" value="${esc(this.state.amount)}">
@@ -1039,7 +1039,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 					<span class="rtt-dir ${is_in ? "in" : "out"}" title="${is_in ? __("Money In") : __("Money Out")}">${is_in ? ICON.din2 : ICON.dout}</span>
 				</div>
 				<div class="rtt-txn-row rtt-txn-main">
-					<div class="rtt-txn-desc" title="${esc(t.description)}">${esc(t.description || __("No narration"))}</div>
+					<div class="rtt-txn-desc" title="${esc(t.description)}">${esc(t.description || __("No Narration"))}</div>
 					<span class="rtt-amt ${is_in ? "in" : "out"}">${this.money(t.amount)}</span>
 				</div>
 				${partial ? `<div class="rtt-left-amt">${__("{0} still to match", [this.money(t.unallocated_amount)])}</div>` : ""}
@@ -1070,15 +1070,15 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 		// what to create for a line with no match: remembered choice, loan template, narration hints
 		suggest_for(t) {
 			const rule = this.rule_for(t);
-			if (rule && KINDS.includes(rule.kind)) return { kind: rule.kind, hint: __("Last time: {0}", [rule.label || kind_label(rule.kind)]) };
-			if (rule && rule.account) return { kind: "journal", hint: __("Last time: {0}", [rule.account]) };
+			if (rule && KINDS.includes(rule.kind)) return { kind: rule.kind, hint: __("Last Time: {0}", [rule.label || kind_label(rule.kind)]) };
+			if (rule && rule.account) return { kind: "journal", hint: __("Last Time: {0}", [rule.account]) };
 			if (t.direction === "Pay") {
 				const tpl = this.template_for(t);
 				if (tpl) return { kind: "loan", hint: __("Loan EMI · {0}", [tpl]) };
 			}
 			const action = t.detected && t.detected.action;
-			if (action === "Internal Transfer") return { kind: "transfer", hint: __("Looks like a transfer between own accounts") };
-			if (action === "Contra Entry") return { kind: "journal", hint: __("Looks like a cash deposit or withdrawal") };
+			if (action === "Internal Transfer") return { kind: "transfer", hint: __("Looks Like a Transfer Between Own Accounts") };
+			if (action === "Contra Entry") return { kind: "journal", hint: __("Looks Like a Cash Deposit or Withdrawal") };
 			if (BANK_CHARGE_HINT.test(String(t.description || "").toUpperCase()))
 				return { kind: "journal", hint: t.direction === "Receive" ? __("Interest or refund from the bank?") : __("Bank charges, interest or tax?") };
 			return { kind: "payment", hint: t.direction === "Receive" ? __("Customer receipt?") : __("Supplier payment?") };
@@ -1292,12 +1292,12 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 		cand_html(c, tag) {
 			const key = `${c.doctype}|${c.name}`;
 			const flag = (ok) => (ok ? ICON.ok : ICON.no);
-			const gap = c.date_gap === null || c.date_gap === undefined ? "" : c.date_gap === 0 ? __("same day") : __("{0} days apart", [c.date_gap]);
+			const gap = c.date_gap === null || c.date_gap === undefined ? "" : c.date_gap === 0 ? __("Same Day") : __("{0} Days Apart", [c.date_gap]);
 			const why = [
-				c.amount_match && __("Same amount"),
-				c.reference_match && __("Reference found in narration"),
-				c.party_match && __("Party found in narration"),
-				c.date_match && __("Same date"),
+				c.amount_match && __("Same Amount"),
+				c.reference_match && __("Reference Found in Narration"),
+				c.party_match && __("Party Found in Narration"),
+				c.date_match && __("Same Date"),
 			].filter(Boolean);
 			const badge =
 				tag === "best"
@@ -1308,7 +1308,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			return `
 			<div class="rtt-cand ${tag === "best" ? "is-best" : ""}" data-key="${esc(key)}">
 				<div class="rtt-cand-top">
-					<input type="checkbox" class="rtt-cand-check" ${this.state.cand_checked.has(key) ? "checked" : ""} title="${__("Tick several entries to reconcile them together")}">
+					<input type="checkbox" class="rtt-cand-check" ${this.state.cand_checked.has(key) ? "checked" : ""} title="${__("Tick Several Entries to Reconcile Them Together")}">
 					<span class="rtt-doc">${esc(doc_label(c.doctype))}</span>
 					${link(c.doctype, c.name)}
 					${c.voucher_subtype ? `<span class="rtt-muted">${esc(__(c.voucher_subtype))}</span>` : ""}
@@ -1361,8 +1361,8 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 					: s.cand_filter === "all" && !s.cand_search
 					? `<div class="rtt-cand-sec rtt-muted">${__("No open entry has the same amount ({0})", [left])}</div>`
 					: "") +
-					`<div class="rtt-cand-sec">${__("All Open Entries")}<span class="rtt-sec-note">${__("Oldest first · {0} open", [s.cand_total])}</span></div>` +
-					(rows.length ? rows.map((c) => this.cand_html(c, "")).join("") : `<div class="rtt-muted rtt-pad">${__("No other open entries")}</div>`) +
+					`<div class="rtt-cand-sec">${__("All Open Entries")}<span class="rtt-sec-note">${__("Oldest First · {0} Open", [s.cand_total])}</span></div>` +
+					(rows.length ? rows.map((c) => this.cand_html(c, "")).join("") : `<div class="rtt-muted rtt-pad">${__("No Other Open Entries")}</div>`) +
 					(s.cand_more ? `<button class="btn btn-default btn-sm rtt-more" data-act="cand-more">${__("Load More")}</button>` : "")
 			);
 			$c.find("[data-act=cand-more]").on("click", (e) => busy($(e.currentTarget), this.load_candidates(s.cand_search, true)).catch(noop));
@@ -1495,7 +1495,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 					<b class="rtt-tcard-amt">${this.money(t.unallocated_amount)}</b>
 				</div>
 				<div class="rtt-tcard-date">${ICON.cal} ${long_date(t.date)}</div>
-				<div class="rtt-tcard-desc">${esc(t.description || __("No narration"))}</div>
+				<div class="rtt-tcard-desc">${esc(t.description || __("No Narration"))}</div>
 				${t.reference_number ? `<div class="rtt-tcard-ref">${__("Ref")}: ${esc(t.reference_number)}</div>` : ""}
 				${partial ? `<div class="rtt-left-amt">${__("{0} of {1} still to match", [this.money(t.unallocated_amount), this.money(t.amount)])}</div>` : ""}
 			</div>`;
@@ -1733,7 +1733,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 		check_amount($f) {
 			const $a = $f.find("[data-f=amount]");
 			if (pnum($a.val()) > 0) return true;
-			return this.flash($a, __("Enter an amount greater than zero"));
+			return this.flash($a, __("Enter an Amount Greater Than Zero"));
 		}
 
 		// ----- Record Payment
@@ -1879,7 +1879,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 					}
 					mount(g.party);
 					$f.find("[data-f=party_hint]").html(
-						`${ICON.ok} ${g.source === "bank" ? __("Taken from the bank line") : __("Found in the narration")}${
+						`${ICON.ok} ${g.source === "bank" ? __("Taken from the Bank Line") : __("Found in the Narration")}${
 							g.party_name && g.party_name !== g.party ? ` · ${esc(g.party_name)}` : ""
 						}`
 					);
@@ -1959,7 +1959,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 					this.auto_tick($f);
 					this.pay_summary($f);
 				})
-				.catch(() => msg(__("Could not load the open invoices")));
+				.catch(() => msg(__("Could Not Load the Open Invoices")));
 		}
 
 		// what the party settles: the bank amount plus (money in) or less (money out) the charges / deductions
@@ -2020,7 +2020,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			$f.find("[data-f=adv_row]").toggleClass("hidden", !advance).find("[data-f=unallocated]").text(this.money(advance));
 			const $s = $f.find("[data-f=summary]");
 			if (!st.party) {
-				$s.html(`<span class="rtt-muted">${__("Choose the party to continue")}</span>`);
+				$s.html(`<span class="rtt-muted">${__("Choose the Party to Continue")}</span>`);
 				return;
 			}
 			const parts = [];
@@ -2039,9 +2039,9 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 					<td class="rtt-muted">${i + 1}</td>
 					<td><div class="rtt-linkhost" data-c="account"></div></td>
 					<td><div class="rtt-linkhost" data-c="cost_center"></div></td>
-					<td><input class="rtt-input rtt-sm" data-c="description" value="${esc(row.description || "")}" placeholder="${__("e.g. Bank charges, TDS")}"></td>
+					<td><input class="rtt-input rtt-sm" data-c="description" value="${esc(row.description || "")}" placeholder="${__("e.g. Bank Charges, TDS")}"></td>
 					<td><input class="rtt-input rtt-sm rtt-num" inputmode="decimal" data-c="amount" value="${flt(row.amount) ? this.num(row.amount) : ""}"></td>
-					<td><button type="button" class="rtt-x" data-act="ded-del" title="${__("Remove row")}">${ICON.x}</button></td>
+					<td><button type="button" class="rtt-x" data-act="ded-del" title="${__("Remove Row")}">${ICON.x}</button></td>
 				</tr>`).appendTo($tb);
 				row.ctrl = this.make_link($tr.find("[data-c=account]"), {
 					doctype: "Account",
@@ -2078,7 +2078,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 		submit_payment($f, t, $btn) {
 			const st = this.pay;
 			const party = (st.ctrl && st.ctrl.get_value()) || st.party;
-			if (!party) return this.flash($f.find("[data-f=party]"), __("Choose the party"));
+			if (!party) return this.flash($f.find("[data-f=party]"), __("Choose the Party"));
 			if (!this.check_amount($f)) return;
 			this.ded_sync();
 			const ded_rows = st.ded.filter((r) => r.account || flt(r.amount));
@@ -2086,7 +2086,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			if (bad) {
 				return this.flash(
 					$f.find(`.rtt-ded-table tr[data-id=${bad.id}] [data-c=${bad.account ? "amount" : "account"}]`),
-					bad.account ? __("Enter the amount for {0}", [esc(bad.account)]) : __("Choose the account in charges row {0}", [st.ded.indexOf(bad) + 1])
+					bad.account ? __("Enter the Amount for {0}", [esc(bad.account)]) : __("Choose the Account in Charges Row {0}", [st.ded.indexOf(bad) + 1])
 				);
 			}
 			if (this.pay_amounts($f).party <= 0) return this.flash($f.find(".rtt-ded-table [data-c=amount]").last(), __("Charges and deductions cannot be more than the amount"));
@@ -2117,8 +2117,8 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 				(r) => {
 					this.save_rule(t, { kind: "payment", party_type: st.party_type, party, label: party });
 					const label = (r.invoices || []).length
-						? __("Payment {0} created for {1} and reconciled", [r.name, r.invoices.join(", ")])
-						: __("Payment {0} created and reconciled", [r.name]);
+						? __("Payment {0} Created for {1} and Reconciled", [r.name, r.invoices.join(", ")])
+						: __("Payment {0} Created and Reconciled", [r.name]);
 					this.after_change(t.name, label, [{ doctype: "Payment Entry", name: r.name }], is_partial(r.reconciliation));
 				},
 				"Payment Entry"
@@ -2149,7 +2149,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 				</div>`);
 			$f.find(".rtt-entry-main").html(`
 				<div class="rtt-sec">
-					${jr ? `<div class="rtt-fhint rtt-sec-hint">${ICON.ok} ${__("Account remembered from a similar narration")}</div>` : ""}
+					${jr ? `<div class="rtt-fhint rtt-sec-hint">${ICON.ok} ${__("Account Remembered from a Similar Narration")}</div>` : ""}
 					<div class="rtt-gwrap"><table class="rtt-gtable rtt-je-table">
 						<colgroup><col style="width:40px"><col style="width:22%"><col style="width:21%"><col style="width:14%"><col><col style="width:128px"><col style="width:128px"><col style="width:40px"></colgroup>
 						<thead><tr><th>#</th><th>${__("Party")}</th><th>${req(__("Account"))}</th><th>${__("Cost Center")}</th><th>${__("Remarks")}</th><th class="r">${__("Debit")}</th><th class="r">${__("Credit")}</th><th></th></tr></thead>
@@ -2254,12 +2254,12 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 									.map((o) => `<option value="${o}" ${o === row.party_type ? "selected" : ""}>${__(o)}</option>`)
 									.join("")}</select><div class="rtt-linkhost" data-c="party"></div></div>`
 					}</td>
-					<td>${row.locked ? `<div class="rtt-locked" title="${__("Bank account of this statement")}">${esc(row.account)}</div>` : `<div class="rtt-linkhost" data-c="account"></div>`}</td>
+					<td>${row.locked ? `<div class="rtt-locked" title="${__("Bank Account of This Statement")}">${esc(row.account)}</div>` : `<div class="rtt-linkhost" data-c="account"></div>`}</td>
 					<td><div class="rtt-linkhost" data-c="cost_center"></div></td>
 					<td><input class="rtt-input rtt-sm" data-c="remark" value="${esc(row.remark || "")}" placeholder="${__("e.g. Bank Charges")}"></td>
 					<td>${money_input("debit")}</td>
 					<td>${money_input("credit")}</td>
-					<td>${!row.locked && deletable ? `<button type="button" class="rtt-x" data-act="je-del" title="${__("Remove row")}">${ICON.x}</button>` : ""}</td>
+					<td>${!row.locked && deletable ? `<button type="button" class="rtt-x" data-act="je-del" title="${__("Remove Row")}">${ICON.x}</button>` : ""}</td>
 				</tr>`).appendTo($tb);
 				row.cctrl = this.make_link($tr.find("[data-c=cost_center]"), {
 					doctype: "Cost Center",
@@ -2354,14 +2354,14 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			const st = this.je;
 			this.je_sync();
 			const bank_amount = flt(st.rows[0][st.bank_side]);
-			if (bank_amount <= 0) return this.flash($f.find(`.rtt-je-table tr.locked [data-c=${st.bank_side}]`), __("Enter an amount greater than zero"));
+			if (bank_amount <= 0) return this.flash($f.find(`.rtt-je-table tr.locked [data-c=${st.bank_side}]`), __("Enter an Amount Greater Than Zero"));
 			const used = st.rows.filter((r) => flt(r.debit) || flt(r.credit));
 			const missing = st.rows.find((r) => !r.locked && (flt(r.debit) || flt(r.credit)) && !r.account);
-			if (missing) return this.flash($f.find(`.rtt-je-table tr[data-id=${missing.id}] [data-c=account]`), __("Choose the account in row {0}", [st.rows.indexOf(missing) + 1]));
-			if (used.length < 2) return this.flash($f.find(".rtt-je-table tbody tr:not(.locked) [data-c=account]").first(), __("Choose the other account"));
-			if (Math.abs(this.je_diff()) > 0.005) return this.flash($f.find("[data-f=je_status]"), __("Debit and credit must be equal"));
+			if (missing) return this.flash($f.find(`.rtt-je-table tr[data-id=${missing.id}] [data-c=account]`), __("Choose the Account in Row {0}", [st.rows.indexOf(missing) + 1]));
+			if (used.length < 2) return this.flash($f.find(".rtt-je-table tbody tr:not(.locked) [data-c=account]").first(), __("Choose the Other Account"));
+			if (Math.abs(this.je_diff()) > 0.005) return this.flash($f.find("[data-f=je_status]"), __("Debit and Credit Must Be Equal"));
 			const no_party = used.find((r) => r.party_type && !r.party);
-			if (no_party) return this.flash($f.find(`.rtt-je-table tr[data-id=${no_party.id}] [data-c=party]`), __("Choose the party in row {0}", [st.rows.indexOf(no_party) + 1]));
+			if (no_party) return this.flash($f.find(`.rtt-je-table tr[data-id=${no_party.id}] [data-c=party]`), __("Choose the Party in Row {0}", [st.rows.indexOf(no_party) + 1]));
 			const entry_type = $f.find("[data-f=entry_type]").val();
 			const args = {
 				...this.common_args($f, t),
@@ -2388,7 +2388,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 				(r) => {
 					const others = used.filter((x) => !x.locked);
 					if (others.length === 1) this.save_rule(t, { kind: "journal", entry_type, account: others[0].account, label: others[0].account });
-					this.after_change(t.name, __("Journal {0} created and reconciled", [r.name]), [{ doctype: r.doctype || "Journal Entry", name: r.name }], is_partial(r.reconciliation));
+					this.after_change(t.name, __("Journal {0} Created and Reconciled", [r.name]), [{ doctype: r.doctype || "Journal Entry", name: r.name }], is_partial(r.reconciliation));
 				},
 				"Journal Entry"
 			);
@@ -2408,7 +2408,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 					${bank_avatar(a)}
 					<span class="rtt-tr-card-text"><b class="rtt-ellipsis">${esc(a.name)}</b><span class="rtt-ellipsis">${esc(a.account || a.bank || "")}</span></span>
 				</button>`;
-			const mine = `<div class="rtt-locked-box rtt-ellipsis" title="${__("Bank account of this statement")}">${esc(this.state.account)}</div>`;
+			const mine = `<div class="rtt-locked-box rtt-ellipsis" title="${__("Bank Account of This Statement")}">${esc(this.state.account)}</div>`;
 			const pick = `<select class="rtt-input" data-f="other"><option value="">${__("Select Account")}</option>${others
 				.map((a) => `<option value="${esc(a.name)}" ${a.name === preset ? "selected" : ""}>${esc(a.name)}${a.bank ? ` · ${esc(a.bank)}` : ""}</option>`)
 				.join("")}</select>`;
@@ -2459,7 +2459,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			st.on_pair();
 			$f.find("[data-act=submit]").on("click", (e) => {
 				const other = $f.find("[data-f=other]").val();
-				if (!other) return this.flash($f.find("[data-f=other]"), __("Choose the other bank account"));
+				if (!other) return this.flash($f.find("[data-f=other]"), __("Choose the Other Bank Account"));
 				const args = { ...this.common_args($f, t), other_bank_account: other, mode_of_payment: this.guess_mode(t) || null };
 				this.submit_entry(
 					$(e.currentTarget),
@@ -2470,7 +2470,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 						this.save_rule(t, { kind: "transfer", other, label: other });
 						this.after_change(
 							t.name,
-							r.pair ? __("Transfer {0} created. Both bank lines are reconciled.", [r.name]) : __("Transfer {0} created and reconciled", [r.name]),
+							r.pair ? __("Transfer {0} created. Both bank lines are reconciled.", [r.name]) : __("Transfer {0} Created and Reconciled", [r.name]),
 							[{ doctype: "Payment Entry", name: r.name }],
 							is_partial(r.reconciliation)
 						);
@@ -2534,7 +2534,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 				const interest = accs.find((a) => /interest/i.test(a));
 				const principal = accs.find((a) => a !== interest);
 				$f.find("[data-f=tpl_hint]").html(
-					`${tpl.name === detected ? `${ICON.ok} ${__("Picked from the narration")} · ` : tpl.name === remembered ? `${ICON.ok} ${__("Same loan as last time")} · ` : ""}<span class="rtt-muted">${__("Principal to {0}", [esc(principal || "—")])}${
+					`${tpl.name === detected ? `${ICON.ok} ${__("Picked from the Narration")} · ` : tpl.name === remembered ? `${ICON.ok} ${__("Same Loan as Last Time")} · ` : ""}<span class="rtt-muted">${__("Principal to {0}", [esc(principal || "—")])}${
 						interest ? ` · ${__("Interest to {0}", [esc(interest)])}` : ""
 					}</span>`
 				);
@@ -2554,7 +2554,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			});
 			$f.find("[data-act=submit]").on("click", (e) => {
 				const template = $f.find("[data-f=template]").val();
-				if (!template) return this.flash($f.find("[data-f=template]"), __("Choose the loan"));
+				if (!template) return this.flash($f.find("[data-f=template]"), __("Choose the Loan"));
 				if (!this.check_amount($f)) return;
 				const args = {
 					...this.common_args($f, t),
@@ -2570,7 +2570,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 					__("Creating loan entry…"),
 					(r) => {
 						this.save_rule(t, { kind: "loan", template, label: template });
-						this.after_change(t.name, __("Loan entry {0} created and reconciled", [r.name]), [{ doctype: r.doctype || "Journal Entry", name: r.name }], is_partial(r.reconciliation));
+						this.after_change(t.name, __("Loan Entry {0} Created and Reconciled", [r.name]), [{ doctype: r.doctype || "Journal Entry", name: r.name }], is_partial(r.reconciliation));
 					},
 					"Journal Entry"
 				);
@@ -2612,7 +2612,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 			return call("reconcile", { bank_transaction: txn_name, vouchers: JSON.stringify(vouchers) }, { freeze: __("Reconciling…") }).then((r) => {
 				const created = (r && r.created) || [];
 				const label = created.length
-					? __("Payment {0} created for {1} and reconciled", [created[0].name, (created[0].invoices || []).join(", ")])
+					? __("Payment {0} Created for {1} and Reconciled", [created[0].name, (created[0].invoices || []).join(", ")])
 					: __("Reconciled with {0}", [vouchers.map((v) => v.name).join(", ")]);
 				this.after_change(
 					txn_name,
@@ -2654,7 +2654,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 		undo(txn_name, created = []) {
 			return call("unreconcile", { bank_transaction: txn_name, cancel_vouchers: JSON.stringify(created) }, { freeze: __("Undoing…") }).then((r) => {
 				frappe.show_alert({
-					message: r.cancelled && r.cancelled.length ? __("Undone. Cancelled {0}", [r.cancelled.join(", ")]) : __("Reconciliation undone"),
+					message: r.cancelled && r.cancelled.length ? __("Undone. Cancelled {0}", [r.cancelled.join(", ")]) : __("Reconciliation Undone"),
 					indicator: "blue",
 				});
 				this.bump_account_count(1);
@@ -2696,7 +2696,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 						s.difference == null
 							? `<span class="rtt-muted">${__("Enter the bank balance to see the difference")}</span>`
 							: Math.abs(s.difference) < 0.005
-							? `<span class="rtt-green">${ICON.ok} ${__("Books agree with the bank")}</span>`
+							? `<span class="rtt-green">${ICON.ok} ${__("Books Agree with the Bank")}</span>`
 							: `<span class="rtt-red">${this.money(s.difference)}</span>`;
 					const statement_balance =
 						s.statement_balance == null
@@ -2874,7 +2874,7 @@ frappe.pages["bank-recon-test"].on_page_show = function (wrapper) {
 				frappe.confirm(__("Remove the clearance date from {0} entries? They will show as not cleared and can be matched again.", [vouchers.length]), () =>
 					call("reset_clearance", { vouchers: JSON.stringify(vouchers) }, { freeze: __("Resetting…") })
 						.then((res) => {
-							frappe.show_alert({ message: __("{0} entries reset", [res.reset.length]), indicator: "green" });
+							frappe.show_alert({ message: __("{0} Entries Reset", [res.reset.length]), indicator: "green" });
 							this.refresh_summary();
 							this.render_tab();
 							this.check_incorrect();
